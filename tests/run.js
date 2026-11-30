@@ -156,7 +156,8 @@ const noErrors = errs => expect(!errs.length, 'Page errors:\n' + errs.join('\n')
     let st = await s.page.evaluate(() => Object.assign(window.__sched.saving(), { line: document.querySelector('#savestate') ? document.querySelector('#savestate').textContent : '' }));
     expect(st.paused, 'a 429 did not pause the relay calls');
     expect(st.pending.includes('r1'), 'the change was not kept on the page after the 429');
-    expect(/GitHub is busy/.test(st.line) && /save shortly/.test(st.line), 'no quiet line saying it will save shortly: ' + st.line);
+    expect(/save shortly/.test(st.line) && !/GitHub/.test(st.line), 'no quiet line saying it will save shortly (without naming GitHub): ' + st.line);
+    expect(await s.page.evaluate(() => !document.querySelector('.toast:not([hidden])') && !document.querySelector('#app .notice.bad')), 'the limit put up a pop-up or red banner');
     expect(files.requests.docs.r1.title === 'Rate Limit Test', 'the change was saved during the limit?');
     const kept = await s.page.evaluate(() => !!localStorage.getItem('tools:scheduler:unsaved:vrios@mismo.org'));
     expect(kept, 'the change was not kept on this computer too');
@@ -168,6 +169,31 @@ const noErrors = errs => expect(!errs.length, 'Page errors:\n' + errs.join('\n')
     expect(files.requests.docs.r1.title === 'Changed During the Limit', 'the kept change was not saved after the pause');
     expect(!st.pending.length && /^Saved/.test(st.line), 'after the pause the page should say Saved: ' + st.line);
     noErrors(s.errs); await s.close();
+  });
+
+  /* 6. CN-120 (Nov 30, 2026): background problems go on System Health, never a pop-up or banner,
+        and the System Health dot in the left menu is Jonna's only */
+  await check('Background problems: on System Health only, dot only for Jonna', async () => {
+    const T0 = Date.UTC(2026, 10, 30, 15, 0);
+    const files = { requests: { docs: {} }, inbox: { docs: {} }, health: { lastRunAt: T0 - 60000, checks: { storage: { state: 'warn', msg: 'Nearly full.', since: T0 - 36e5 } } } };
+    const relay = async (method, path) => {
+      if (/\/poll\/ready$/.test(path)) return { status: 500, body: {} };
+      const m = /^\/scheduler\/data\/([^/]+)$/.exec(path);
+      if (!m) return { status: 500, body: { error: 'BROKEN' } };
+      const name = decodeURIComponent(m[1]);
+      return files[name] ? { body: { data: files[name], sha: 's1' } } : { status: 404, body: { error: 'NOT_FOUND' } };
+    };
+    for (const who of [['vrios@mismo.org', 'Vanessa Rios'], ['jcritchley@mismo.org', 'Jonna Critchley']]) {
+      const s = await open(opts({ live: true, relay, clock: T0, who }));
+      const st = await s.page.evaluate(() => ({ dot: getComputedStyle(document.getElementById('health-dot')).display, cls: document.getElementById('health-dot').className,
+        loud: !!document.querySelector('.toast:not([hidden])') || !!document.querySelector('#app .notice.bad, #app .notice.warn') }));
+      expect(!st.loud, who[1] + ' saw a pop-up or banner about a background problem');
+      if (who[0].startsWith('jcritchley')) expect(st.dot !== 'none' && /warn|down/.test(st.cls), 'Jonna should see the System Health dot: ' + st.cls);
+      else expect(st.dot === 'none', 'only Jonna sees the System Health dot, but ' + who[1] + ' did: ' + st.cls);
+      const lines = await s.page.evaluate(() => window.__sched.healthRows().filter(r => r.state !== 'ok').map(r => r.label));
+      expect(lines.includes('Guest Links') && lines.includes('Team HQ Staff List') && lines.includes('Data Storage'), 'System Health is missing a background problem: ' + lines.join(', '));
+      noErrors(s.errs); await s.close();
+    }
   });
 
   await browser.close();

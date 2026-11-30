@@ -23,8 +23,8 @@ async function launch() {
    reached. opts.clock: Playwright's pretend clock, so minutes can pass in a moment. */
 const LIVE = 'https://resources.mismo.org/scheduler/';
 const RELAY = 'https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws/';
-const FAKE_SESSION = `window.ResourcesSession = {
-  current: function () { return { email: 'vrios@mismo.org', name: 'Vanessa Rios' }; },
+const FAKE_SESSION = (who = ['vrios@mismo.org', 'Vanessa Rios']) => `window.ResourcesSession = {
+  current: function () { return { email: '${who[0]}', name: '${who[1]}' }; },
   token: function () { return 'test-token'; }, canEdit: function () { return true; },
   requireAccess: function () { return Promise.resolve(); }, signIn: function () { return Promise.resolve(); } };`;
 
@@ -38,7 +38,7 @@ async function open(opts = {}) {
   await page.route('**/*', async r => {
     const u = r.request().url();
     if (u.includes('/assets/back.js')) return r.fulfill({ contentType: 'application/javascript', body: await backJs() });
-    if (opts.live && u.includes('/assets/session.js')) return r.fulfill({ contentType: 'application/javascript', body: FAKE_SESSION });
+    if (opts.live && u.includes('/assets/session.js')) return r.fulfill({ contentType: 'application/javascript', body: FAKE_SESSION(opts.who) });
     if (opts.live && u.startsWith(RELAY)) {
       if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' } });
       const req = r.request(), body = req.postData() ? JSON.parse(req.postData()) : null;

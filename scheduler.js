@@ -138,7 +138,7 @@ function rlUntil(r, b) {
 }
 function rlPaused() { return Date.now() < RL.until; }
 function rlWait() { return Math.max(0, RL.until - Date.now()) + 2000 + Math.random() * 3000; }   /* a little spread, so every tab doesn't go at once */
-function rlLine() { return 'GitHub is busy for a few minutes. Your change is kept here and will save shortly (about ' + fmtTime(RL.until, VIEW_TZ) + ').'; }
+function rlLine() { return 'Your change is kept here and will save shortly, by itself (about ' + fmtTime(RL.until, VIEW_TZ) + ').'; }
 function isRL(e) { return !!e && e.code === 'RATE_LIMITED'; }
 /* run a read-then-save again once the pause is over; `said` is called the first time it has to wait */
 function waitOutLimit(fn, said) {
@@ -165,7 +165,7 @@ function call(proj, path, method, body, noAuth) {
     .then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (b) {
         if (r.ok) return b;
-        if (rateLimited(r.status, b)) { RL.until = Math.max(RL.until, rlUntil(r, b)); var x = err('RATE_LIMITED', 'GitHub’s hourly limit', 429); x.body = b; throw x; }
+        if (rateLimited(r.status, b)) { RL.until = Math.max(RL.until, rlUntil(r, b)); RL.hitAt = Date.now(); pageIssue('limit', 'warn', 'GitHub’s hourly limit for the shared relay was reached. The page paused its reads and saves until about ' + fmtTime(RL.until, VIEW_TZ) + ', kept every change, and saved them afterwards.'); var x = err('RATE_LIMITED', 'GitHub’s hourly limit', 429); x.body = b; throw x; }
         var e = err((b && b.error) || ('HTTP_' + r.status), b && b.message, r.status); e.body = b; throw e;
       });
     }, function () { throw err('OFFLINE', 'Could not reach resources.mismo.org', 0); });
@@ -536,7 +536,7 @@ function flush() {
       if (mine === null) return;              /* removed by someone else and not changed here */
       next.docs[id] = keepGuestAnswers(next.docs[id], mine);
     });
-    if (JSON.stringify(next).length > 940000) return Promise.reject(err('TOO_BIG', 'The Scheduler’s file is nearly full. Ask Perry to archive old requests.'));
+    if (JSON.stringify(next).length > 940000) { pageIssue('full', 'down', 'A save was turned away because the requests file is nearly full (over 940 KB). Changes stay on the page that made them until there is room.'); return Promise.reject(err('TOO_BIG', 'too big')); }
     return writeData(PROJECT, 'requests', next, DB.sha).then(function (b) {
       DB.server = next; DB.sha = (b && b.sha) || DB.sha;
       ids.forEach(function (id) {
@@ -560,10 +560,11 @@ function flush() {
     if (isRL(e)) { flushLater(); render(); return; }   /* kept, and sent when GitHub's pause is over */
     if (e.status === 401 || e.code === 'SIGNED_OUT') { flush(); return; }
     noAccess(e);
-    var msg = e.code === 'OFFLINE' ? 'Not saved yet — no connection. It will try again.' :
-      e.code === 'UNKNOWN_PROJECT' ? 'Saving is not switched on for the Scheduler yet (Perry: see the README).' :
-      'Not saved yet (' + (e.message || e.code) + '). It will try again.';
-    DB.problem = msg; saveState(msg, true);
+    var msg = e.code === 'OFFLINE' ? 'Not saved yet: you seem to be offline. Your change is kept here and will save when you’re connected.' :
+      e.code === 'UNKNOWN_PROJECT' ? 'Not saved: saving isn’t set up for the Scheduler yet.' :
+      e.code === 'NO_ACCESS' ? 'Not saved: you don’t have Edit access to the Scheduler.' :
+      'Not saved yet. Your change is kept here and it will try again by itself.';
+    DB.problem = msg; saveState(msg, e.code === 'NO_ACCESS' || e.code === 'UNKNOWN_PROJECT');
     if (e.code !== 'UNKNOWN_PROJECT' && e.code !== 'NO_ACCESS') setTimeout(flush, 15000);
     render();
   });
@@ -620,8 +621,8 @@ function loadTeam() {
       list.forEach(function (p) { if (!p.email) p.email = emailOf(p); });
       TEAM.people = list.sort(function (a, b) { return (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name); });
     }
-    TEAM.hqOk = true;
-  }, function () { TEAM.hqOk = false; }).then(loadCalendars);
+    TEAM.hqOk = true; pageIssue('hqPeople', null);
+  }, function (e) { TEAM.hqOk = false; if (!(e && (e.code === 'OFFLINE' || e.code === 'NO_ACCESS' || e.status === 403))) pageIssue('hqPeople', 'warn', 'Team HQ’s staff list couldn’t be read, so the page uses its built-in list and can’t add Team HQ reminders.'); }).then(loadCalendars);
 }
 /* Outlook availability, as Team HQ reads it: times in UTC, Free and "working elsewhere" ignored */
 function calTime(v) { var s = String(v || '').trim(); if (!s) return null; if (!/[zZ]|[+-]\d\d:?\d\d$/.test(s)) s += 'Z'; var t = Date.parse(s); return isNaN(t) ? null : t; }
@@ -760,8 +761,8 @@ function syncHqTasks(ids) {
         });
       });
     }
-    return waitOutLimit(go);
-  }).catch(function (e) { console.warn('Team HQ reminder not updated:', e && (e.code || e.message)); });
+    return waitOutLimit(go).then(function () { pageIssue('hqTasks', null); });
+  }).catch(function (e) { console.warn('Team HQ reminder not updated:', e && (e.code || e.message)); if (!(e && e.code === 'OFFLINE')) pageIssue('hqTasks', 'warn', 'A follow-up reminder couldn’t be written to Team HQ’s tasks. It is tried again on the request’s next save.'); });
 }
 function afterSave(ids) { syncHqTasks(ids); }
 
@@ -780,7 +781,8 @@ var LINKS = { live: null };
 function linksLive() {
   if (PREVIEW) { LINKS.live = true; return Promise.resolve(true); }
   if (LINKS.live !== null) return Promise.resolve(LINKS.live);
-  return call(PROJECT, '/poll/ready', 'GET', null, true).then(function (b) { LINKS.live = !!(b && b.ok); return LINKS.live; }, function () { LINKS.live = false; return false; });
+  return call(PROJECT, '/poll/ready', 'GET', null, true).then(function (b) { LINKS.live = !!(b && b.ok); return LINKS.live; }, function () { LINKS.live = false; return false; })
+    .then(function (on) { pageIssue('links', on ? null : 'warn', 'The relay’s guest-link routes didn’t answer when this page opened, so guests are asked to reply by email and staff enter their answers by hand.'); return on; });
 }
 function guestLink(req, g) { return SITE + 'respond.html' + (PREVIEW ? '?preview=1' : '') + '#r=' + req.id + '&g=' + g.id + '.' + g.code; }
 
@@ -1303,7 +1305,7 @@ function pollEmailText(req, g) {
 }
 /* one batch into data/outbox.json, the way Member 360 does it */
 function outboxAdd(batch) {
-  return waitOutLimit(function () { return outboxOnce(batch); }, function () { toast('GitHub is busy for a few minutes. The poll is kept here and will be queued shortly (about ' + fmtTime(RL.until, VIEW_TZ) + '). Keep this page open.'); });
+  return waitOutLimit(function () { return outboxOnce(batch); }, function () { toast('The poll is kept here and will be queued shortly, by itself (about ' + fmtTime(RL.until, VIEW_TZ) + '). Keep this page open.'); });
 }
 function outboxOnce(batch) {
   return readData(PROJECT, 'outbox').then(function (b) {
@@ -1455,7 +1457,7 @@ function render(opts) {
   var y = window.scrollY;
   app.innerHTML = '';
   if (PREVIEW) app.appendChild(el('div', 'preview-band', '<b>Preview.</b> This is the Scheduler with sample data (made-up example requests). Nothing you do here is saved or sent. On resources.mismo.org it uses your team’s real data and Outlook availability.'));
-  if (DB.problem) app.appendChild(el('div', 'notice bad', esc(DB.problem)));
+  if (DB.problem) app.appendChild(el('div', 'notice', esc(DB.problem)));
   if (!DB.loaded) { app.appendChild(el('div', 'empty', '<span class="spinner"></span> Loading…')); return; }
   (STATE.tab === 'help' ? viewHelp : STATE.tab === 'stats' ? viewStats : STATE.tab === 'health' ? viewHealth : viewDash)(app);
   healthDot();
@@ -1940,7 +1942,7 @@ function viewDetail(app, req) {
     if (req.bookedOutside) $('div', bk).appendChild(el('div', 'small', '<b>Scheduled outside the system</b>' + (req.bookedOutside.who && req.bookedOutside.who !== req.bookedOutside.by ? ': ' + esc(req.bookedOutside.who) + ' sent the invitation' : '') + '. Marked by ' + esc(req.bookedOutside.by || 'staff') + ' ' + esc(whenAgo(req.bookedOutside.at || Date.now())) + '. The Scheduler doesn’t email anyone about it.')).style.marginTop = '8px';
     if (inv) {
       var it = inv.state === 'sent' ? '<b>Calendar invite sent</b> from scheduling@mismo.org' + (inv.at ? ' ' + esc(whenAgo(inv.at)) : '') + '.'
-        : inv.state === 'failed' ? '<b>The invite couldn’t be sent automatically</b> (' + esc(String(inv.lastErr || '').slice(0, 120)) + '). Send it with the button.'
+        : inv.state === 'failed' ? '<b>The invite couldn’t be sent automatically.</b> Send it with the button.'
         : '<b>Sending the calendar invite…</b> It goes out from scheduling@mismo.org within a few minutes.';
       if (zm && zm.joinUrl) it += '<br>Zoom: <a href="' + esc(zm.joinUrl) + '" target="_blank" rel="noopener">' + esc(zm.joinUrl.replace(/\?.*$/, '')) + '</a>' + (zm.passcode ? ' · passcode ' + esc(zm.passcode) : '');
       $('div', bk).appendChild(el('div', 'small', it)).style.marginTop = '8px';
@@ -1969,7 +1971,7 @@ function viewDetail(app, req) {
     bk.appendChild(ba); app.appendChild(bk);
   }
   if (req.status === 'cancelled') app.appendChild(el('div', 'notice warn', (couldntSchedule(req) ? '<b>We couldn’t find a time for this one.</b> Closed' + (req.closedBy ? ' by ' + esc(first(req.closedBy)) : '') + (req.closedAt ? ' ' + esc(fmtDay(req.closedAt, VIEW_TZ)) : '') + '. ' : isDuplicate(req) ? '<b>Closed as a duplicate</b> of another request for the same meeting. It isn’t counted in Statistics. ' : '<b>This request was cancelled.</b> ') + (canEdit() && !isArchived(req) ? '<button class="linkbtn" type="button" id="outside">Change What Happened</button> · <button class="linkbtn" type="button" id="reopen">Bring It Back</button>' : '')));
-  if (req.status === 'cancelled' && req.robot && req.robot.cancelInvite) { var ci = req.robot.cancelInvite; app.appendChild(el('div', 'notice', ci.state === 'done' ? '<b>Meeting cancelled.</b> Everyone was sent Outlook’s cancellation from scheduling@mismo.org.' : ci.state === 'failed' ? '<b>The Outlook invitation couldn’t be cancelled automatically</b> (' + esc(String(ci.lastErr || '').slice(0, 120)) + '). Please cancel it in the scheduling@mismo.org calendar.' : '<b>Cancelling the Outlook invitation…</b> Everyone gets the cancellation within a few minutes.')); }
+  if (req.status === 'cancelled' && req.robot && req.robot.cancelInvite) { var ci = req.robot.cancelInvite; app.appendChild(el('div', 'notice', ci.state === 'done' ? '<b>Meeting cancelled.</b> Everyone was sent Outlook’s cancellation from scheduling@mismo.org.' : ci.state === 'failed' ? '<b>The Outlook invitation couldn’t be cancelled automatically.</b> Please cancel it in the scheduling@mismo.org calendar.' : '<b>Cancelling the Outlook invitation…</b> Everyone gets the cancellation within a few minutes.')); }
   if (req.robot) app.appendChild(robotPanel(req, editable));
   if ($('#outside')) $('#outside').onclick = function () { closeDialog(req, null, true); };
   if ($('#dupe')) $('#dupe').onclick = function () { closeDuplicate(req); };
@@ -1994,7 +1996,6 @@ function viewDetail(app, req) {
   if (editable && unsent.length && (req.slots || []).length && req.status !== 'booked' && !isAuto(req)) ga.appendChild(btn('Send the Poll', 'sm', function () { sendPoll(req, unsent); }));
     if (editable && unsent.length && (req.slots || []).length && req.status !== 'booked' && !isAuto(req)) ga.appendChild(btn('Draft the invitation email', 'ghost sm', function () { openDraft(req, 'ask', unsent.map(function (g) { return g.id; })); }, 'spark'));
   var gb = el('div', 'panel-b'); pG.appendChild(gb);
-  if (LINKS.live === false && (req.guests || []).length) gb.appendChild(el('div', 'notice warn', '<b>Self-serve links aren’t switched on yet.</b> Until Perry turns them on (see the README), your emails ask guests to reply with the times that work, and you click <b>Enter their answer</b> when they do.'));
   if (!(req.guests || []).length) gb.appendChild(el('div', 'empty', 'Only MISMO people on this one. ' + (editable ? '<button class="linkbtn" type="button" id="addg">Add someone from outside</button>' : '')));
   else {
     var t = el('table', 'guests');
@@ -2287,6 +2288,17 @@ function loadHealth() {
     return before !== JSON.stringify(HEALTH.data);
   }, function () { HEALTH.loaded = true; return false; });
 }
+/* CN-120 (Nov 30, 2026): problems the page itself notices in the background (GitHub's limit,
+   the guest-link routes, Team HQ, a full requests file) are never a pop-up or banner; they're
+   lines on System Health, with since when. pageIssue(key, null) clears one. */
+var PAGE_ISSUE = {};
+var P_LABEL = { limit: 'GitHub’s Hourly Limit', links: 'Guest Links', hqPeople: 'Team HQ Staff List', hqTasks: 'Team HQ Reminders', full: 'Saving Requests' };
+function pageIssue(key, state, msg) {
+  if (!state) { delete PAGE_ISSUE[key]; return; }
+  var was = PAGE_ISSUE[key];
+  PAGE_ISSUE[key] = { key: key, state: state, label: P_LABEL[key], msg: msg, since: was ? was.since : Date.now(), at: Date.now() };
+}
+function isJonna() { return !PREVIEW && avKey(me().email) === 'jcritchley'; }
 var H_LABEL = { emailLoop: 'Email In and Out', availability: 'Outlook Availability', sending: 'Sending Emails', invites: 'Calendar Invitations', claude: 'Reading Emails (Claude)', storage: 'Data Storage', runs: 'Robot Runs Today' };
 /* the robot can't say it has stopped, so the page works it out: on working days it runs at least every two hours */
 function robotCheck(h, now) {
@@ -2300,16 +2312,20 @@ function healthRows() {
   var h = HEALTH.data, now = Date.now(), rows = [];
   var rc = robotCheck(h, now); rc.key = 'robot'; rows.push(rc);
   if (h && h.checks) Object.keys(H_LABEL).forEach(function (k) { var c = h.checks[k]; if (c) rows.push({ key: k, state: c.state, label: H_LABEL[k], msg: c.msg + (k === 'claude' && h.claudeModel ? ' Model: ' + h.claudeModel + (h.modelPinned ? ' (pinned).' : ' (newest Sonnet, not pinned).') : ''), at: c.at, since: c.since }); });
+  /* the limit line stays an hour after the pause, so it can be seen afterwards */
+  if (PAGE_ISSUE.limit && !rlPaused() && now - (RL.hitAt || 0) > 36e5) pageIssue('limit', null);
+  Object.keys(PAGE_ISSUE).forEach(function (k) { var p = PAGE_ISSUE[k]; rows.push({ key: k, state: p.state, label: p.label, msg: p.msg, since: p.since, page: true }); });
   return rows;
 }
 function healthOverall(rows) {
-  if (!HEALTH.data) return 'unk';
+  if (!HEALTH.data && !Object.keys(PAGE_ISSUE).length) return 'unk';
   return rows.some(function (r) { return r.state === 'down'; }) ? 'down' : rows.some(function (r) { return r.state === 'warn'; }) ? 'warn' : 'ok';
 }
-/* the dot on the System Health button in the left menu */
+/* the dot on the System Health button in the left menu: Jonna's only (CN-120); other staff
+   see the page if they open it, but never a badge */
 function healthDot() {
   var d = document.getElementById('health-dot'); if (!d) return;
-  var o = HEALTH.loaded && !PREVIEW ? healthOverall(healthRows()) : 'unk';
+  var o = HEALTH.loaded && !PREVIEW && isJonna() ? healthOverall(healthRows()) : 'unk';
   d.className = 'hnav ' + o; d.title = o === 'down' ? 'Something needs a look' : o === 'warn' ? 'A warning' : o === 'ok' ? 'Everything is working' : '';
 }
 /* where to look when a check is red, and the page that fixes it */
@@ -2321,9 +2337,14 @@ var H_FIX = {
   invites: ['Open the request and send the invitation from there.', null, ''],
   claude: ['Usually clears on its own on the next email. If it lasts a day, the Claude key (ANTHROPIC_API_KEY) may need renewing.', null, ''],
   storage: ['Finished requests move to the archive a month after their meeting. If this stays high, check that the robot’s timed runs are happening.', null, ''],
-  runs: ['Usually a Scheduler tab left open that keeps saving. Closing it stops it.', null, '']
+  runs: ['Usually a Scheduler tab left open that keeps saving. Closing it stops it.', null, ''],
+  limit: ['Nothing to do: it clears by itself. If it happens every day, look at which MISMO app is reading GitHub most often.', null, ''],
+  links: ['Check that the save relay’s scheduler /poll/ready and /poll/answer routes are deployed. Reloading the page checks again.', null, ''],
+  hqPeople: ['Check that Team HQ’s data (team-hq/data/people) can be read through the relay. Reloading the page checks again.', null, ''],
+  hqTasks: ['Check that team-hq/data/tasks can be saved through the relay; the reminder is written again on the request’s next save.', null, ''],
+  full: ['Archive finished requests (the robot’s archive run in scheduler-data), then the held changes save by themselves.', 'https://github.com/GitMISMO/scheduler-data/actions', 'GitHub Actions']
 };
-var H_WORD = { ok: 'Working', warn: 'Warning', down: 'Not working', unk: 'Not known yet' };
+var H_WORD = { ok: 'Working', warn: 'Warning', down: 'Problem', unk: 'Not known yet' };
 function viewHealth(app) {
   var h = HEALTH.data, rows = healthRows(), overall = healthOverall(rows), now = Date.now();
   var head = el('div', 'stathead');
@@ -2338,7 +2359,7 @@ function viewHealth(app) {
       : overall === 'warn' ? 'Mostly fine. Keep an eye on ' + esc(meh.map(function (r) { return r.label; }).join(', ')) + '.'
       : overall === 'unk' ? 'The health check starts on the robot’s next run.'
       : 'Everything is working.') + '</b><span>' +
-    (overall === 'down' ? 'Vanessa (Jonna copied) was emailed when it stopped, and is emailed again when it’s working.' : 'Emails come in and go out, Outlook is current, and the robot ran ' + esc(h && h.lastRunAt ? whenAgo(h.lastRunAt) : 'not yet') + '.') +
+    (overall === 'down' ? (bad.some(function (r) { return !r.page; }) ? 'Vanessa (Jonna copied) was emailed when it stopped, and is emailed again when it’s working.' : 'Seen by this page; nobody was emailed or shown a pop-up about it.') : 'Emails come in and go out, Outlook is current, and the robot ran ' + esc(h && h.lastRunAt ? whenAgo(h.lastRunAt) : 'not yet') + '.') +
     '</span></div>';
   app.appendChild(sum);
 
@@ -2349,7 +2370,7 @@ function viewHealth(app) {
     var fix = H_FIX[r.key] || ['', null, ''];
     app.appendChild(el('div', 'hcard ' + r.state, '<div class="hc-top"><span class="hdot ' + r.state + '" aria-hidden="true"></span><b>' + esc(r.label) + '</b><span class="hc-state">' + esc(H_WORD[r.state]) + '</span></div>' +
       '<p>' + esc(r.msg || '') + '</p>' +
-      '<div class="hc-meta">' + (r.at ? 'Last good: ' + esc(whenAgo(r.at)) : '') + (r.since ? (r.at ? ' · ' : '') + 'Since ' + esc(whenAgo(r.since)) : '') + '</div>' +
+      '<div class="hc-meta">' + (r.page ? 'Seen by this page' + (r.since ? ' since ' + esc(whenAgo(r.since)) : '') : '') + (!r.page && r.at ? 'Last good: ' + esc(whenAgo(r.at)) : '') + (!r.page && r.since ? (r.at ? ' · ' : '') + 'Since ' + esc(whenAgo(r.since)) : '') + '</div>' +
       (fix[0] ? '<div class="hc-fix"><b>What to do:</b> ' + esc(fix[0]) + (fix[1] ? ' <a href="' + esc(fix[1]) + '" target="_blank" rel="noopener">Open ' + esc(fix[2]) + '</a>' : '') + '</div>' : '')));
   });
   if (fine.length) {
@@ -2396,8 +2417,8 @@ function updInbox(id, patch) {
         return writeData(PROJECT, 'inbox', next, b && b.sha).then(function (r) { INBOX.server = next; INBOX.sha = r && r.sha; });
       }).catch(function (e) { if (e.status === 409 && tries < 5) { tries++; return new Promise(function (r) { setTimeout(r, 400 * tries); }).then(go); } throw e; });
     }
-    return waitOutLimit(go, function () { toast('GitHub is busy for a few minutes. That change to Incoming is kept here and will save shortly (about ' + fmtTime(RL.until, VIEW_TZ) + ').'); });
-  }).catch(function (e) { toast('That change to Incoming didn’t save (' + (e.code || e.message) + '). Try again.'); }).then(function () { INBOX.busy--; });
+    return waitOutLimit(go, function () { toast('That change to Incoming is kept here and will save shortly, by itself (about ' + fmtTime(RL.until, VIEW_TZ) + ').'); });
+  }).catch(function (e) { toast(e && e.code === 'OFFLINE' ? 'That change to Incoming didn’t save: you seem to be offline. Try again when you’re connected.' : 'That change to Incoming didn’t save just now. Try again in a minute.'); }).then(function () { INBOX.busy--; });
   return inChain;
 }
 function emailText(x) {
@@ -2415,7 +2436,7 @@ function viewCalendar(app) {
 
   var withCal = TEAM.people.filter(function (p) { return hasCal(p.id); });
   if (!withCal.length) {
-    app.appendChild(el('div', 'panel', '<div class="empty">No availability has arrived yet. It is written every half hour by the <b>Scheduler - Team Availability</b> flow in Power Automate — if this stays empty, that flow is off or failing.</div>'));
+    app.appendChild(el('div', 'panel', '<div class="empty">No availability to show yet. You can still pick times by hand.</div>'));
     return;
   }
 
@@ -3404,7 +3425,7 @@ var HELP = [
     '<tr><td>No time in the next three weeks when everyone from MISMO is free</td><td>Free up a calendar or offer times by hand.</td></tr>' +
     '<tr><td>Outlook information missing for a working day</td><td>Tell Jonna: the Team Availability flow in Power Automate may have stopped.</td></tr>' +
     '<tr><td>An email failed five times</td><td>Tell Jonna: the Send Emails flow in Power Automate may need attention.</td></tr></tbody></table>'; } },
-  { id: 'health', k: '#0f7b5c', t: 'Health Check', h: function () { return '<h2>Health Check</h2><p class="lead">The <b>System Health</b> tab in the left menu says whether every part of the Scheduler is working, with what to do for anything that isn’t and a square for each of the last 30 days. The dot beside it in the menu turns amber or red when something needs a look. Green means it’s working. If something stops, Vanessa gets an email (Jonna copied) once when it happens, once a day while it lasts, and once when it’s working again.</p>' +
+  { id: 'health', k: '#0f7b5c', t: 'Health Check', h: function () { return '<h2>Health Check</h2><p class="lead">The <b>System Health</b> tab in the left menu says whether every part of the Scheduler is working, with what to do for anything that isn’t and a square for each of the last 30 days. Jonna sees a dot beside it in the menu that turns amber or red when something needs a look (green means it’s working); nobody else gets a badge or a pop-up about background problems. Besides the robot’s checks, it lists what this page notices itself: GitHub’s hourly limit, the guest-link routes, Team HQ’s staff list and reminders, and a requests file too full to save. If something stops, Vanessa gets an email (Jonna copied) once when it happens, once a day while it lasts, and once when it’s working again.</p>' +
     '<table><thead><tr><th>Check</th><th>How it knows</th><th>If it’s red</th></tr></thead><tbody>' +
     '<tr><td><b>Scheduler Robot</b></td><td>The robot runs on every email and save, and every hour on working days (the Scheduler - Hourly Check flow, with GitHub’s own timer as a backup). The page notices when it hasn’t run for 2½ hours in working hours.</td><td>Open GitHub, scheduler-data, Actions. Check the workflow isn’t turned off and that billing isn’t blocking it, and that the Hourly Check flow is on in Power Automate.</td></tr>' +
     '<tr><td><b>Email In and Out</b></td><td>At 8 AM Eastern each working day the robot sends a short test email to scheduling@mismo.org. It goes out through the Send Emails flow and comes back through the Email Watcher flow, so one test proves both. It should be back within two hours.</td><td>In Power Automate, check the run history of Scheduler - Send Emails and Scheduler - Email Watcher. A flow that was turned off or lost its sign-in shows there.</td></tr>' +
@@ -3428,7 +3449,7 @@ var HELP = [
     '<tr><td><b>This Page and the Guest Page</b></td><td>The Dashboard, and the page guests open from their link.</td><td>GitHub: GitMISMO/scheduler, at resources.mismo.org/scheduler/.</td></tr></tbody></table>' +
     '<h3>Good to Know</h3><ul><li><b>Leave new emails in scheduling@mismo.org for about five minutes.</b> The Email Watcher checks every few minutes; an email cleared before then is never seen.</li><li>If something seems stuck, open the Actions tab in GitMISMO/scheduler-data. Each run says what it did, and Run workflow starts one by hand.</li><li>Changes go through pull requests that Jonna merges.</li><li>Guest links are switched on in the site’s settings file (projects.json) with guestLinks.</li></ul>'; } },
   { id: 'faq', k: '#74bfeb', t: 'Questions', h: function () { return '<h2>Questions</h2><p class="lead">Anything else: ask Jonna Critchley.</p>' + HELP_FAQ([
-    ['How often does the page update, and what does \u201cGitHub is busy\u201d mean?', 'The page looks for other people\u2019s changes every 2 minutes while you use it (every 3 once you\u2019ve left it alone for 5 minutes), checks System Health every 15 minutes, and stops looking while its tab is hidden, catching up when you come back. Every MISMO app shares one GitHub account with an hourly limit. If it\u2019s reached, the page pauses for about 5 minutes: anything you change is kept on the page and saves by itself afterwards (the line by the save status says so). Nothing is lost; just leave the page open.'],
+    ['How often does the page update, and what if a change takes a while to save?', 'The page looks for other people\u2019s changes every 2 minutes while you use it (every 3 once you\u2019ve left it alone for 5 minutes), checks System Health every 15 minutes, and stops looking while its tab is hidden, catching up when you come back. Every MISMO app shares one GitHub account with an hourly limit. If it\u2019s reached, the page pauses for about 5 minutes: anything you change is kept on the page and saves by itself afterwards (the line by the save status says so). Nothing is lost; just leave the page open. Problems in the background never pop up on your screen: they go on System Health.'],
     ['Can I forward a request from my own inbox?', 'Yes. Forward it to scheduling@mismo.org and say who should attend. Your Outlook can also do it for you with a rule.'],
     ['Does the Scheduler send the calendar invite?', 'Yes. Once a time is booked, the Outlook invitation goes out from scheduling@mismo.org with the Zoom room link, and the meeting sits on the scheduling@mismo.org calendar. If it can’t, Vanessa gets a button to send it from Outlook.'],
     ['Which Zoom link do meetings use?', 'The MISMO Zoom room: info@mismo.org’s Personal Meeting Room, mba-org.zoom.us/j/2825175426. Guests can join without anyone hosting.'],
@@ -3845,7 +3866,7 @@ if (PREVIEW) {
       render();
       loadArchive().then(function (ch) { if (ch) render(); });
       /* GitHub's hourly limit at opening: wait it out and open by itself (CN-117) */
-      var firstRead = waitOutLimit(loadReqs, function () { $('#app').innerHTML = '<div class="notice">GitHub is busy for a few minutes. The Scheduler will open by itself at about ' + esc(fmtTime(RL.until, VIEW_TZ)) + '; nothing is lost.</div>'; });
+      var firstRead = waitOutLimit(loadReqs, function () { $('#app').innerHTML = '<div class="notice">The Scheduler is taking a moment to open. It will open by itself at about ' + esc(fmtTime(RL.until, VIEW_TZ)) + '; nothing is lost.</div>'; });
       return Promise.all([firstRead, loadTeam(), loadInbox(), loadHealth()]).then(function () {
         POLL.busyAt = POLL.healthAt = Date.now();
         start();
@@ -3855,7 +3876,7 @@ if (PREVIEW) {
         $('#app').innerHTML = '';
         $('#app').appendChild(el('div', 'notice bad', e && e.code === 'UNKNOWN_PROJECT'
           ? '<b>The Scheduler isn’t connected to saving yet.</b> Perry needs to finish the one-time setup in the README (the <span class="kbd">scheduler</span> entry in projects.json and the scheduler-data repository).'
-          : 'Couldn’t load the Scheduler (' + esc(e && (e.message || e.code)) + '). Reload the page to try again.'));
+          : (e && e.code === 'OFFLINE' ? 'Couldn’t open the Scheduler: you seem to be offline. Reload the page when you’re connected.' : 'Couldn’t open the Scheduler just now. Reload the page in a minute.')));
       });
     }, function () {
       $('#app').innerHTML = '<div class="notice bad">Couldn’t reach resources.mismo.org to check your access. Check your connection and reload the page.</div>';
@@ -3953,6 +3974,7 @@ window.__sched = {
   getReq: function(id){ return getReq(id); },
   put: function(r, why){ return put(r, why); },
   saving: function(){ return { pending: Object.keys(DB.pending), paused: rlPaused(), live: !PREVIEW }; },
+  healthRows: function(){ return healthRows(); },
   get INBOX(){ try { return INBOX; } catch(e){ return null; } },
   get STATE(){ try { return STATE; } catch(e){ return null; } }
 };
