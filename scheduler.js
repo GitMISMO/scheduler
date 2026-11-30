@@ -114,8 +114,47 @@ function canEdit() { return PREVIEW || !!(RS() && RS().canEdit(PROJECT)); }
 
 /* ---------------- talking to the relay ---------------- */
 function err(code, msg, status) { var e = new Error(msg || code); e.code = code; e.status = status || 0; return e; }
+
+/* ---- GitHub's hourly limit (CN-117, Nov 29, 2026) ------------------------------------
+   Every MISMO app reads and saves through the relay's one GitHub account, which has 5,000
+   calls an hour between them all (on Nov 23 it ran out and every app's saves failed until
+   the hour reset). When the relay says the limit is reached (HTTP 429, RATE_LIMITED, or a
+   message saying "rate limit exceeded"), this page stops every relay read and save for 5
+   minutes, or until the reset time the relay gives. A save is never dropped: it stays on
+   the page (and on this computer) and goes when the pause ends, with a quiet line saying so. */
+var RL = { until: 0 };
+function rateLimited(status, b) {
+  /* (TOO_MANY is the relay's own guard on the guest routes, not GitHub's limit) */
+  return (status === 429 && !(b && b.error === 'TOO_MANY')) || (b && b.error === 'RATE_LIMITED') || /rate limit exceeded/i.test(String((b && (b.message || b.error)) || ''));
+}
+function rlUntil(r, b) {
+  var now = Date.now(), t = 0, v = b && (b.resetAt || b.reset || b.retryAt), h = function (k) { try { return r && r.headers ? r.headers.get(k) : null; } catch (e) { return null; } };
+  if (v != null && v !== '') { if (/^\d+(\.\d+)?$/.test(String(v))) { v = Number(v); t = v < 1e12 ? v * 1000 : v; } else t = Date.parse(v) || 0; }
+  var ra = (b && b.retryAfter != null) ? b.retryAfter : h('Retry-After');
+  if (!t && ra != null && ra !== '' && isFinite(Number(ra))) t = now + Number(ra) * 1000;
+  if (!t) { var xr = h('X-RateLimit-Reset'); if (xr && isFinite(Number(xr))) t = Number(xr) * 1000; }
+  if (!(t > now) || t > now + 65 * 60000) t = now + 5 * 60000;       /* nothing usable given: five minutes */
+  return t;
+}
+function rlPaused() { return Date.now() < RL.until; }
+function rlWait() { return Math.max(0, RL.until - Date.now()) + 2000 + Math.random() * 3000; }   /* a little spread, so every tab doesn't go at once */
+function rlLine() { return 'GitHub is busy for a few minutes. Your change is kept here and will save shortly (about ' + fmtTime(RL.until, VIEW_TZ) + ').'; }
+function isRL(e) { return !!e && e.code === 'RATE_LIMITED'; }
+/* run a read-then-save again once the pause is over; `said` is called the first time it has to wait */
+function waitOutLimit(fn, said) {
+  var told = false;
+  function go() {
+    return fn().catch(function (e) {
+      if (!isRL(e)) throw e;
+      if (!told && said) { told = true; said(); }
+      return new Promise(function (r) { setTimeout(r, rlWait()); }).then(go);
+    });
+  }
+  return go();
+}
 function call(proj, path, method, body, noAuth) {
   var headers = {};
+  if (/^\/data\//.test(path) && rlPaused()) return Promise.reject(err('RATE_LIMITED', 'GitHub’s hourly limit', 429));
   if (!noAuth) {
     var tok = RS() && RS().token();
     if (!tok) return Promise.reject(err('SIGNED_OUT', 'Your sign-in has ended.', 401));
@@ -126,6 +165,7 @@ function call(proj, path, method, body, noAuth) {
     .then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (b) {
         if (r.ok) return b;
+        if (rateLimited(r.status, b)) { RL.until = Math.max(RL.until, rlUntil(r, b)); var x = err('RATE_LIMITED', 'GitHub’s hourly limit', 429); x.body = b; throw x; }
         var e = err((b && b.error) || ('HTTP_' + r.status), b && b.message, r.status); e.body = b; throw e;
       });
     }, function () { throw err('OFFLINE', 'Could not reach resources.mismo.org', 0); });
@@ -316,9 +356,11 @@ function loadArchive() {
   if (PREVIEW) { ARCH.loaded = true; return Promise.resolve(false); }
   return readData(PROJECT, 'archive-index').then(function (b) {
     var months = Object.keys((b && b.data && b.data.months) || {}).sort().reverse().slice(0, 36);
-    return Promise.all(months.map(function (m) { return readData(PROJECT, 'archive-' + m).then(function (x) { return (x && x.data && x.data.docs) || {}; }, function () { return {}; }); }));
+    return Promise.all(months.map(function (m) { return readData(PROJECT, 'archive-' + m).then(function (x) { return (x && x.data && x.data.docs) || {}; }, function () { return null; }); }));
   }).then(function (list) {
-    var next = {}; list.forEach(function (d) { Object.keys(d).forEach(function (id) { next[id] = d[id]; }); });
+    /* a month that couldn't be read (GitHub's limit, a blip) keeps what was already here */
+    var next = list.some(function (d) { return d === null; }) ? Object.assign({}, ARCH.docs) : {};
+    list.forEach(function (d) { if (d) Object.keys(d).forEach(function (id) { next[id] = d[id]; }); });
     var changed = Object.keys(next).length !== Object.keys(ARCH.docs).length;
     ARCH.docs = next; ARCH.loaded = true; ARCH.at = Date.now();
     return changed;
@@ -469,8 +511,13 @@ function keepGuestAnswers(onFile, mine) {
   return out;
 }
 
+function flushLater() {
+  saveState(rlLine()); DB.problem = '';
+  clearTimeout(DB.rlTimer); DB.rlTimer = setTimeout(flush, rlWait());
+}
 function flush() {
   if (DB.flushing || !Object.keys(DB.pending).length) return;
+  if (rlPaused()) { flushLater(); return; }
   if (!(RS() && RS().token())) {
     saveState('Sign in to finish saving', true);
     RS() && RS().signIn({ reason: 'expired' }).then(function () { flush(); }, function () { saveState('Not saved — you are signed out. Your change is kept on this computer.', true); });
@@ -510,6 +557,7 @@ function flush() {
     if (Object.keys(DB.pending).length) flush();
   }, function (e) {
     DB.flushing = false;
+    if (isRL(e)) { flushLater(); render(); return; }   /* kept, and sent when GitHub's pause is over */
     if (e.status === 401 || e.code === 'SIGNED_OUT') { flush(); return; }
     noAccess(e);
     var msg = e.code === 'OFFLINE' ? 'Not saved yet — no connection. It will try again.' :
@@ -520,11 +568,24 @@ function flush() {
     render();
   });
 }
-/* other people's changes: the relay has no push, so look again while the page is in use */
-setInterval(function () {
-  if (PREVIEW || document.hidden || DB.flushing || Object.keys(DB.pending).length || !DB.loaded) return;
-  Promise.all([loadReqs(), typeof loadInbox === 'function' ? loadInbox() : false, typeof loadHealth === 'function' ? loadHealth() : false, Date.now() - ARCH.at > 30 * 60000 ? loadArchive() : false]).then(function (ch) { if (ch[0] || ch[1] || ch[2] || ch[3]) render(); }, function () {});
-}, 45000);
+/* other people's changes: the relay has no push, so look again while the page is in use.
+   CN-117 (Nov 29, 2026): the busy files (requests, Incoming) every 2 minutes, or every 3
+   when nobody has touched the page for 5 minutes; System Health every 15 minutes and the
+   archive every 30. Nothing while the tab is hidden; when it shows again, one catch-up read
+   of whatever came due. Nothing at all while GitHub's hourly limit is paused. */
+var POLL = { busyAt: Date.now(), healthAt: Date.now(), active: Date.now(),
+  BUSY: 2 * 60000, BUSY_IDLE: 3 * 60000, IDLE_AFTER: 5 * 60000, OTHER: 15 * 60000, ARCHIVE: 30 * 60000 };
+['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) { window.addEventListener(ev, function () { POLL.active = Date.now(); }, { passive: true, capture: true }); });
+function pollRelay() {
+  if (PREVIEW || document.hidden || !DB.loaded || rlPaused()) return;
+  var now = Date.now(), gap = now - POLL.active > POLL.IDLE_AFTER ? POLL.BUSY_IDLE : POLL.BUSY;
+  if (now - POLL.busyAt < gap || DB.flushing || Object.keys(DB.pending).length) return;
+  POLL.busyAt = now;
+  var health = now - POLL.healthAt >= POLL.OTHER; if (health) POLL.healthAt = now;
+  Promise.all([loadReqs(), typeof loadInbox === 'function' && !(INBOX.busy > 0) ? loadInbox() : false, health && typeof loadHealth === 'function' ? loadHealth() : false, now - ARCH.at > POLL.ARCHIVE ? loadArchive() : false]).then(function (ch) { if (ch[0] || ch[1] || ch[2] || ch[3]) render(); }, function () {});
+}
+setInterval(pollRelay, 15000);
+document.addEventListener('visibilitychange', function () { if (!document.hidden) pollRelay(); });
 window.addEventListener('beforeunload', function (e) { if (Object.keys(DB.pending).length && !PREVIEW) { e.preventDefault(); e.returnValue = ''; } });
 
 /* ---------------- the team (from Team HQ) ---------------- */
@@ -610,7 +671,7 @@ function avBlocks(view, start, iv) {
 }
 function loadCalendars(force) {
   if (PREVIEW) return Promise.resolve();
-  if (!force && TEAM.calAt && Date.now() - TEAM.calAt < 5 * 60000) return Promise.resolve();
+  if (!force && TEAM.calAt && Date.now() - TEAM.calAt < 15 * 60000) return Promise.resolve();
   return readData(PROJECT, 'availability').then(function (b) {
     var d = (b && (b.data || b.content)) || null;
     TEAM.calAt = Date.now();
@@ -699,7 +760,7 @@ function syncHqTasks(ids) {
         });
       });
     }
-    return go();
+    return waitOutLimit(go);
   }).catch(function (e) { console.warn('Team HQ reminder not updated:', e && (e.code || e.message)); });
 }
 function afterSave(ids) { syncHqTasks(ids); }
@@ -1242,6 +1303,9 @@ function pollEmailText(req, g) {
 }
 /* one batch into data/outbox.json, the way Member 360 does it */
 function outboxAdd(batch) {
+  return waitOutLimit(function () { return outboxOnce(batch); }, function () { toast('GitHub is busy for a few minutes. The poll is kept here and will be queued shortly (about ' + fmtTime(RL.until, VIEW_TZ) + '). Keep this page open.'); });
+}
+function outboxOnce(batch) {
   return readData(PROJECT, 'outbox').then(function (b) {
     var cur = (b && (b.data || b.content)) || {};
     var docs = (cur.docs && typeof cur.docs === 'object') ? cur.docs : {};
@@ -2011,7 +2075,7 @@ function viewDetail(app, req) {
 var SENT = { docs: null, at: 0 };
 function loadSent() {
   if (PREVIEW) { SENT.docs = previewSent(); return Promise.resolve(); }
-  if (SENT.docs && Date.now() - SENT.at < 60000) return Promise.resolve();
+  if (SENT.docs && Date.now() - SENT.at < 2 * 60000) return Promise.resolve();
   return readData(PROJECT, 'outbox-sent').then(function (b) { SENT.docs = ((b && (b.data || b.content)) || {}).docs || {}; SENT.at = Date.now(); }, function () { SENT.docs = SENT.docs || {}; SENT.at = Date.now(); });
 }
 function robotPanel(req, editable) {
@@ -2320,6 +2384,7 @@ function updInbox(id, patch) {
   INBOX.server.docs[id] = Object.assign({}, cur, patch, { by: me().name, byAt: Date.now() });
   render();
   if (PREVIEW) return Promise.resolve();
+  INBOX.busy = (INBOX.busy || 0) + 1;   /* the page's own copy stays as changed until this saves */
   inChain = inChain.then(function () {
     var tries = 0;
     function go() {
@@ -2331,8 +2396,8 @@ function updInbox(id, patch) {
         return writeData(PROJECT, 'inbox', next, b && b.sha).then(function (r) { INBOX.server = next; INBOX.sha = r && r.sha; });
       }).catch(function (e) { if (e.status === 409 && tries < 5) { tries++; return new Promise(function (r) { setTimeout(r, 400 * tries); }).then(go); } throw e; });
     }
-    return go();
-  }).catch(function (e) { toast('That change to Incoming didn’t save (' + (e.code || e.message) + '). Try again.'); });
+    return waitOutLimit(go, function () { toast('GitHub is busy for a few minutes. That change to Incoming is kept here and will save shortly (about ' + fmtTime(RL.until, VIEW_TZ) + ').'); });
+  }).catch(function (e) { toast('That change to Incoming didn’t save (' + (e.code || e.message) + '). Try again.'); }).then(function () { INBOX.busy--; });
   return inChain;
 }
 function emailText(x) {
@@ -3363,6 +3428,7 @@ var HELP = [
     '<tr><td><b>This Page and the Guest Page</b></td><td>The Dashboard, and the page guests open from their link.</td><td>GitHub: GitMISMO/scheduler, at resources.mismo.org/scheduler/.</td></tr></tbody></table>' +
     '<h3>Good to Know</h3><ul><li><b>Leave new emails in scheduling@mismo.org for about five minutes.</b> The Email Watcher checks every few minutes; an email cleared before then is never seen.</li><li>If something seems stuck, open the Actions tab in GitMISMO/scheduler-data. Each run says what it did, and Run workflow starts one by hand.</li><li>Changes go through pull requests that Jonna merges.</li><li>Guest links are switched on in the site’s settings file (projects.json) with guestLinks.</li></ul>'; } },
   { id: 'faq', k: '#74bfeb', t: 'Questions', h: function () { return '<h2>Questions</h2><p class="lead">Anything else: ask Jonna Critchley.</p>' + HELP_FAQ([
+    ['How often does the page update, and what does \u201cGitHub is busy\u201d mean?', 'The page looks for other people\u2019s changes every 2 minutes while you use it (every 3 once you\u2019ve left it alone for 5 minutes), checks System Health every 15 minutes, and stops looking while its tab is hidden, catching up when you come back. Every MISMO app shares one GitHub account with an hourly limit. If it\u2019s reached, the page pauses for about 5 minutes: anything you change is kept on the page and saves by itself afterwards (the line by the save status says so). Nothing is lost; just leave the page open.'],
     ['Can I forward a request from my own inbox?', 'Yes. Forward it to scheduling@mismo.org and say who should attend. Your Outlook can also do it for you with a rule.'],
     ['Does the Scheduler send the calendar invite?', 'Yes. Once a time is booked, the Outlook invitation goes out from scheduling@mismo.org with the Zoom room link, and the meeting sits on the scheduling@mismo.org calendar. If it can’t, Vanessa gets a button to send it from Outlook.'],
     ['Which Zoom link do meetings use?', 'The MISMO Zoom room: info@mismo.org’s Personal Meeting Room, mba-org.zoom.us/j/2825175426. Guests can join without anyone hosting.'],
@@ -3778,7 +3844,10 @@ if (PREVIEW) {
     rs.requireAccess(PROJECT, { toolName: TOOL }).then(function () {
       render();
       loadArchive().then(function (ch) { if (ch) render(); });
-      return Promise.all([loadReqs(), loadTeam(), loadInbox(), loadHealth()]).then(function () {
+      /* GitHub's hourly limit at opening: wait it out and open by itself (CN-117) */
+      var firstRead = waitOutLimit(loadReqs, function () { $('#app').innerHTML = '<div class="notice">GitHub is busy for a few minutes. The Scheduler will open by itself at about ' + esc(fmtTime(RL.until, VIEW_TZ)) + '; nothing is lost.</div>'; });
+      return Promise.all([firstRead, loadTeam(), loadInbox(), loadHealth()]).then(function () {
+        POLL.busyAt = POLL.healthAt = Date.now();
         start();
         /* bring Team HQ's reminders up to date (an outside guest may have answered by link) */
         syncHqTasks(allReqs().filter(function (r) { return (r.guests || []).some(function (g) { return g.sentAt; }); }).map(function (r) { return r.id; }));
@@ -3880,6 +3949,10 @@ window.__sched = {
     var staffN = (r.internal || []).map(function (id) { var x = person(id); return x ? x.name : id; });
     return { label: lab, when: when, staff: staffN };
   } catch(e){ return { label: '', when: '', staff: [] }; } },
+  /* for the page checks (tests/run.js): a request, a change to one, and how saving stands */
+  getReq: function(id){ return getReq(id); },
+  put: function(r, why){ return put(r, why); },
+  saving: function(){ return { pending: Object.keys(DB.pending), paused: rlPaused(), live: !PREVIEW }; },
   get INBOX(){ try { return INBOX; } catch(e){ return null; } },
   get STATE(){ try { return STATE; } catch(e){ return null; } }
 };

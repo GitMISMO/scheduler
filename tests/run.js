@@ -109,6 +109,67 @@ const noErrors = errs => expect(!errs.length, 'Page errors:\n' + errs.join('\n')
     noErrors(s.errs); await s.close();
   });
 
+  /* 5. GitHub's hourly limit (CN-117, Nov 29, 2026): the page as it runs live, against a pretend
+        relay and clock. Re-reads are 2 minutes apart at most often (3 when left alone), none
+        while the tab is hidden, one catch-up when it shows; a forced 429 keeps the change and
+        saves it once the pause is over. */
+  await check('GitHub limit: slower re-reads, and a 429 keeps the change and saves it after', async () => {
+    const T0 = Date.UTC(2026, 10, 30, 15, 0);
+    const files = {
+      requests: { docs: { r1: { id: 'r1', title: 'Rate Limit Test', status: 'open', owner: 'vrios@mismo.org', ownerName: 'Vanessa Rios', duration: 30, slots: [], guests: [], internal: [], log: [], createdAt: T0 - 864e5, updatedAt: T0 - 864e5 } } },
+      inbox: { docs: {} }, health: { lastRunAt: T0 - 60000 }
+    };
+    let sha = 1, limited = false, reads = [], writes = [];
+    const relay = async (method, path, body) => {
+      const m = /^\/scheduler\/data\/([^/]+)$/.exec(path);
+      if (!m) return { status: 404, body: { error: 'NOT_FOUND' } };
+      if (limited) return { status: 429, body: { error: 'RATE_LIMITED', message: 'API rate limit exceeded' } };
+      const name = decodeURIComponent(m[1]);
+      if (method === 'GET') { reads.push({ name }); return files[name] ? { body: { data: files[name], sha: 's' + sha } } : { status: 404, body: { error: 'NOT_FOUND' } }; }
+      if (method === 'PUT') { writes.push(name); files[name] = body.content; sha++; return { body: { sha: 's' + sha } }; }
+      return { status: 405 };
+    };
+    const s = await open(opts({ live: true, relay, clock: T0, settle: 100 }));
+    const pass = async ms => { for (let t = 0; t < ms; t += 15000) { await s.page.clock.runFor(15000); await s.page.waitForTimeout(25); } await s.page.waitForTimeout(150); };
+    await pass(30000);
+    expect(await s.page.evaluate(() => window.__sched.saving().live && !!window.__sched.getReq('r1')), 'the live page did not load the pretend request');
+    /* reads since a mark (the relay is answered here in real time, the page runs on its pretend clock) */
+    const mark = () => reads.length;
+    const count = (name, from) => reads.slice(from).filter(r => r.name === name).length;
+    /* half an hour with nobody touching it: requests every 3 minutes, health every 15 */
+    let t = mark(); await pass(30 * 60000);
+    const rq = count('requests', t), hl = count('health', t);
+    expect(rq >= 8 && rq <= 10, 'requests were read ' + rq + ' times in 30 minutes left alone (every 3 minutes is 10; the old 45-second timer was 40)');
+    expect(hl <= 2, 'health was read ' + hl + ' times in 30 minutes (every 15 minutes or more)');
+    /* hidden: nothing; showing again: one catch-up read */
+    await s.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
+    t = mark(); await pass(10 * 60000);
+    expect(count('requests', t) === 0 && count('inbox', t) === 0, 'the page read while its tab was hidden');
+    t = mark();
+    await s.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange')); });
+    await s.page.waitForTimeout(300);
+    expect(count('requests', t) === 1, 'no single catch-up read when the tab showed again (' + count('requests', t) + ')');
+    /* a forced 429 on a save */
+    limited = true;
+    await s.page.evaluate(() => { const r = JSON.parse(JSON.stringify(window.__sched.getReq('r1'))); r.title = 'Changed During the Limit'; window.__sched.put(r, 'Edited the details'); });
+    await pass(15000);
+    let st = await s.page.evaluate(() => Object.assign(window.__sched.saving(), { line: document.querySelector('#savestate') ? document.querySelector('#savestate').textContent : '' }));
+    expect(st.paused, 'a 429 did not pause the relay calls');
+    expect(st.pending.includes('r1'), 'the change was not kept on the page after the 429');
+    expect(/GitHub is busy/.test(st.line) && /save shortly/.test(st.line), 'no quiet line saying it will save shortly: ' + st.line);
+    expect(files.requests.docs.r1.title === 'Rate Limit Test', 'the change was saved during the limit?');
+    const kept = await s.page.evaluate(() => !!localStorage.getItem('tools:scheduler:unsaved:vrios@mismo.org'));
+    expect(kept, 'the change was not kept on this computer too');
+    limited = false; t = mark();
+    await pass(3 * 60000);
+    expect(!writes.length && count('requests', t) === 0, 'the page called the relay during the 5-minute pause');
+    await pass(3 * 60000);
+    st = await s.page.evaluate(() => Object.assign(window.__sched.saving(), { line: document.querySelector('#savestate').textContent }));
+    expect(files.requests.docs.r1.title === 'Changed During the Limit', 'the kept change was not saved after the pause');
+    expect(!st.pending.length && /^Saved/.test(st.line), 'after the pause the page should say Saved: ' + st.line);
+    noErrors(s.errs); await s.close();
+  });
+
   await browser.close();
   const failed = results.filter(r => !r.ok);
   console.log('\n' + (results.length - failed.length) + ' of ' + results.length + ' checks passed.');

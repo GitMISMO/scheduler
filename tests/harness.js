@@ -18,16 +18,35 @@ async function launch() {
   }
 }
 
+/* opts.live: the page as it runs on resources.mismo.org (not the preview), with a pretend
+   sign-in and opts.relay(method, path, body) answering for the save relay. Nothing real is
+   reached. opts.clock: Playwright's pretend clock, so minutes can pass in a moment. */
+const LIVE = 'https://resources.mismo.org/scheduler/';
+const RELAY = 'https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws/';
+const FAKE_SESSION = `window.ResourcesSession = {
+  current: function () { return { email: 'vrios@mismo.org', name: 'Vanessa Rios' }; },
+  token: function () { return 'test-token'; }, canEdit: function () { return true; },
+  requireAccess: function () { return Promise.resolve(); }, signIn: function () { return Promise.resolve(); } };`;
+
 async function open(opts = {}) {
   const browser = opts.browser || await launch();
   const page = await browser.newPage({ viewport: { width: opts.w || 1440, height: opts.h || 900 } });
   const errs = [];
   page.on('pageerror', e => errs.push(e.message));
+  if (opts.clock) await page.clock.install({ time: opts.clock });
+  const base = opts.live ? LIVE : HOST;
   await page.route('**/*', async r => {
     const u = r.request().url();
     if (u.includes('/assets/back.js')) return r.fulfill({ contentType: 'application/javascript', body: await backJs() });
-    if (u.startsWith(HOST)) {
-      const f = u.slice(HOST.length).split(/[?#]/)[0] || 'index.html';
+    if (opts.live && u.includes('/assets/session.js')) return r.fulfill({ contentType: 'application/javascript', body: FAKE_SESSION });
+    if (opts.live && u.startsWith(RELAY)) {
+      if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' } });
+      const req = r.request(), body = req.postData() ? JSON.parse(req.postData()) : null;
+      const a = await opts.relay(req.method(), '/' + u.slice(RELAY.length).split('?')[0], body);
+      return r.fulfill({ status: a.status || 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(a.body || {}) });
+    }
+    if (u.startsWith(base)) {
+      const f = u.slice(base.length).split(/[?#]/)[0] || 'index.html';
       const file = path.join(ROOT, f);
       if (!file.startsWith(ROOT) || !fs.existsSync(file)) return r.fulfill({ status: 404, body: '' });
       const type = f.endsWith('.js') ? 'text/javascript' : f.endsWith('.css') ? 'text/css' : 'text/html';
@@ -35,7 +54,7 @@ async function open(opts = {}) {
     }
     return r.abort();
   });
-  await page.goto(HOST + (opts.hash || ''));
+  await page.goto(base + (opts.hash || ''));
   await page.waitForTimeout(opts.settle || 2500);
   return { browser, page, errs, close: () => opts.browser ? page.close() : browser.close() };
 }

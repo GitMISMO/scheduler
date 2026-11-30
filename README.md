@@ -61,6 +61,8 @@ browser on the preview's sample data, with `/assets/back.js` read from the live 
 
 The masthead is Certification Management's, to the pixel (CN-053): a 68px bar (62px on a phone) set by `--hq-h` in `scheduler.css`. The left menu, the right-hand panel and anything that scrolls under the bar all use `--hq-h`, so never write the bar height as a number. The December hat is the shared `/assets/holiday.js` that session.js loads; don't add one here.
 
+**GitHub's hourly limit (CN-117).** Every app shares the relay's one GitHub account (5,000 calls an hour). The page re-reads `requests` and `inbox` every 2 minutes (3 after 5 minutes without a click or key), `health` every 15, the archive every 30, `availability` at most every 15 and `outbox-sent` at most every 2 when a request's Emails panel opens; nothing while the tab is hidden, with one catch-up read when it shows. A rate-limit answer (HTTP 429 other than the guest routes' `TOO_MANY`, `RATE_LIMITED`, or "rate limit exceeded") pauses every `/data/` call for 5 minutes or until the reset time given (`RL` in `scheduler.js`); saves, Incoming changes, a hand-sent poll and Team HQ reminders are kept and sent after it. `respond.html` does the same for a guest's answer. Never shorten these timings.
+
 Storage keys are `tools:scheduler:<name>`. The page never calls `localStorage.clear()`.
 
 When `scheduler.js`, `scheduler.css` or `rail.js` change, bump the `?v=` stamp on their tags in `index.html` and upload it too, so browsers pick up the new copy. The full developer handbook is `robot/README.md` in `GitMISMO/scheduler-data`.
