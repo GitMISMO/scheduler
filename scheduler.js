@@ -1138,6 +1138,12 @@ var OUT_KIND = { outside: { n: 'Scheduled Outside the System', s: 'Outside the S
 var CAUSE = { scheduler: 'How the Scheduler handled it', outside: 'Outside its control', unknown: 'Not sure' };
 /* a cancelled request that another request replaced (moved to a new request, or Start a New Poll): the meeting is counted once, on the new one */
 function isSuperseded(r) { return !!(r && r.status === 'cancelled' && (r.closed === 'moved' || (r.restartedAs && getReq(r.restartedAs)))); }
+/* Level set (Jonna, Dec 2: "level set the didn't go as planned, we're not going to go back"): what
+   didn't go to plan before this moment is history. The Dashboard (tile, section, ring) counts from here,
+   and nobody is asked for a reason on the older ones. Statistics still count them, as history. */
+var NP_LEVEL_SET = Date.parse('2026-12-02T20:30:00Z');
+function finishedAt(r) { return r.status === 'booked' ? (r.bookedAt || r.updatedAt || 0) : (r.closedAt || r.updatedAt || 0); }
+function sinceLevelSet(r) { return PREVIEW || finishedAt(r) >= NP_LEVEL_SET; }
 function outcomeKind(r) {
   if (!r) return '';
   if (r.status === 'booked' && r.bookedOutside) return 'outside';
@@ -1845,7 +1851,7 @@ function standing(req) {
   var k = outcomeKind(req), O = req.outcome || {};
   if (isDuplicate(req)) return { t: 'mute', h: 'Closed as a Duplicate', d: ['Another request is for the same meeting, so this one isn’t counted in Statistics.'] };
   if (isSuperseded(req)) return { t: 'mute', h: 'Replaced by a Newer Request', d: ['The meeting is counted once, on the newer request.'] };
-  if (k) return { t: 'warn', out: true, h: 'Didn’t Go to Plan: ' + OUT_KIND[k].n, d: [O.why ? 'Why: “' + O.why + '”' : 'No reason recorded yet. Adding one helps the Scheduler learn.', O.why ? CAUSE[O.cause || 'unknown'] + (O.lesson ? ' · sorted as “' + O.lesson + '”' : '') : '', (O.by ? 'Closed by ' + O.by : req.closedBy ? 'Closed by ' + req.closedBy : '') + (O.via === 'email' ? ' by email' : '')] };
+  if (k) return { t: 'warn', out: true, h: 'Didn’t Go to Plan: ' + OUT_KIND[k].n, d: [O.why ? 'Why: “' + O.why + '”' : sinceLevelSet(req) ? 'No reason recorded yet. Adding one helps the Scheduler learn.' : 'No reason recorded. It closed before the December 2 level set, so none is needed.', O.why ? CAUSE[O.cause || 'unknown'] + (O.lesson ? ' · sorted as “' + O.lesson + '”' : '') : '', (O.by ? 'Closed by ' + O.by : req.closedBy ? 'Closed by ' + req.closedBy : '') + (O.via === 'email' ? ' by email' : '')] };
   if (req.status === 'booked') {
     var sl = bookedSlot(req), inv = R.invite || {};
     return { t: 'ok', h: sl ? (isPast(req) ? 'Met ' : 'Booked for ') + slotLabel(sl, VIEW_TZ, true) : 'Booked', d: [inv.state === 'sent' ? 'Everyone has the Outlook invitation from scheduling@mismo.org.' : inv.state === 'failed' ? 'The invitation couldn’t go out by itself: send it with the button below.' : inv.state ? 'The invitation goes out within a few minutes.' : 'Send the invitation from Outlook (buttons below).'] };
@@ -3155,11 +3161,11 @@ function viewDash(app) {
   if (needN && canEdit()) { var b2 = el('button', 'hbtn ghost', 'Start a Request'); b2.type = 'button'; b2.onclick = function () { go('new'); }; ha.appendChild(b2); }
   /* the ring: of the last 30 days' requests, how many are booked */
   /* the ring: of the last 30 days' requests that are finished, how many the Scheduler booked itself */
-  var recent = all.filter(function (r) { return (r.createdAt || 0) > now - 30 * 864e5 && !isDuplicate(r) && !isSuperseded(r) && (r.status === 'booked' || r.status === 'cancelled'); });
+  var recent = all.filter(function (r) { return finishedAt(r) > now - 30 * 864e5 && sinceLevelSet(r) && !isDuplicate(r) && !isSuperseded(r) && (r.status === 'booked' || r.status === 'cancelled'); });
   var rb = recent.filter(function (r) { return r.status === 'booked' && !r.bookedOutside; }).length, pct = recent.length ? Math.round(100 * rb / recent.length) : 0;
   var LEN = 2 * Math.PI * 54, off = function (v) { return (LEN * (1 - v / 100)).toFixed(1); };
   var ring = $('.hero-r', hero);
-  ring.innerHTML = '<div class="hring"><svg viewBox="0 0 132 132" aria-hidden="true"><defs><linearGradient id="hring-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#74bfeb"/><stop offset="1" stop-color="#5fd39a"/></linearGradient></defs><circle cx="66" cy="66" r="54" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="12"/><circle class="arc" cx="66" cy="66" r="54" fill="none" stroke="url(#hring-g)" stroke-width="12" stroke-linecap="' + (pct ? 'round' : 'butt') + '" stroke-dasharray="' + LEN.toFixed(1) + '" stroke-dashoffset="' + (RED() ? off(pct) : off(0)) + '" transform="rotate(-90 66 66)"/></svg><div class="hring-m"><b>' + pct + '%</b><span>Booked</span></div></div><div class="hring-c"><b>' + rb + '</b> booked by it · <b>' + (recent.length - rb) + '</b> didn’t go to plan</div>';
+  ring.innerHTML = '<div class="hring"><svg viewBox="0 0 132 132" aria-hidden="true"><defs><linearGradient id="hring-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#74bfeb"/><stop offset="1" stop-color="#5fd39a"/></linearGradient></defs><circle cx="66" cy="66" r="54" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="12"/><circle class="arc" cx="66" cy="66" r="54" fill="none" stroke="url(#hring-g)" stroke-width="12" stroke-linecap="' + (pct ? 'round' : 'butt') + '" stroke-dasharray="' + LEN.toFixed(1) + '" stroke-dashoffset="' + (RED() ? off(pct) : off(0)) + '" transform="rotate(-90 66 66)"/></svg><div class="hring-m"><b>' + (recent.length ? pct + '%' : '—') + '</b><span>Booked</span></div></div><div class="hring-c">' + (recent.length ? '<b>' + rb + '</b> booked by it · <b>' + (recent.length - rb) + '</b> didn’t go to plan' : 'Counting from the Dec 2 level set') + '</div>';
   ring.title = 'Of the requests from the last 30 days that are finished, ' + pct + '% were booked by the Scheduler itself (the rest were scheduled outside the system, cancelled, or couldn’t be scheduled)';
   if (!RED()) setTimeout(function () { var a = $('.arc', ring); if (a) a.setAttribute('stroke-dashoffset', off(pct)); }, 80);
   app.appendChild(hero);
@@ -3180,7 +3186,7 @@ function viewDash(app) {
     sub: coming.length ? coming.length + ' coming up' : 'nothing on the calendar yet',
     cap: bookedWeek.length ? autoBooked + ' automatic · ' + (bookedWeek.length - autoBooked) + ' by hand' : 'None this week', parts: [{ v: autoBooked, k: '#5fd39a', t: 'Automatic' }, { v: bookedWeek.length - autoBooked, k: '#9fb3c8', t: 'By hand' }],
     go: function () { STATE.listShow = 'booked'; lsSet('listShow', 'booked'); go('list'); } }));
-  var notPlan = all.filter(function (r) { return outcomeKind(r) && (r.createdAt || 0) > now - 30 * 864e5; });
+  var notPlan = all.filter(function (r) { return outcomeKind(r) && sinceLevelSet(r) && finishedAt(r) > now - 30 * 864e5; });
   var npc = function (k) { return notPlan.filter(function (r) { return outcomeKind(r) === k; }).length; }, noWhy = notPlan.filter(function (r) { return !(r.outcome && r.outcome.why); }).length;
   tiles.appendChild(ktile({ k: '#a78bfa', ic: DICON.miss, lab: 'Didn’t Go to Plan', v: notPlan.length,
     sub: notPlan.length ? [npc('outside') ? npc('outside') + ' outside the system' : '', npc('cancelled') ? npc('cancelled') + ' cancelled' : '', npc('unscheduled') ? npc('unscheduled') + ' couldn’t schedule' : ''].filter(Boolean).join(' · ') : 'last 30 days: all booked by the Scheduler',
@@ -3291,7 +3297,7 @@ function viewDash(app) {
   /* ---- Didn't Go to Plan: scheduled outside the system, cancelled, couldn't schedule (Jonna, Nov 27:
      these show where the Scheduler didn't do its job, so each one asks why) ---- */
   var npr = STATE.npRange || lsGet('npRange', '30');
-  var npAll = all.filter(outcomeKind).map(function (r) { return { r: r, k: outcomeKind(r), t: (r.outcome && r.outcome.at) || (r.bookedOutside && r.bookedOutside.at) || r.closedAt || r.updatedAt || 0 }; })
+  var npAll = all.filter(function (r) { return outcomeKind(r) && sinceLevelSet(r); }).map(function (r) { return { r: r, k: outcomeKind(r), t: (r.outcome && r.outcome.at) || (r.bookedOutside && r.bookedOutside.at) || r.closedAt || r.updatedAt || 0 }; })
     .filter(function (x) { return npr === 'all' || (x.r.createdAt || 0) > now - (+npr) * 864e5; }).sort(function (a, b) { return b.t - a.t; });
   var np = dashPanel('Didn’t Go to Plan', npAll.length ? plural(npAll.length, 'request', 'requests') : '', npAll.length > 7 ? 'All' : '', function () { STATE.listShow = 'notplan'; lsSet('listShow', 'notplan'); go('list'); });
   var nseg = seg([['30', 'Last 30 Days'], ['90', 'Last 90 Days'], ['all', 'All']], npr, function (v) { STATE.npRange = v; lsSet('npRange', v); render(); });
@@ -3377,7 +3383,7 @@ var HELP = [
     '<tr><td><b>Polls Out</b></td><td>Every poll waiting on guests: who has answered, how many times are on offer, and which follow-up they’re on.</td></tr>' +
     '<tr><td><b>Booked This Week</b></td><td>Meetings booked in the last seven days, automatic and by hand.</td></tr>' +
     '<tr><td><b>Scheduled</b></td><td>Meetings the Scheduler booked. <b>Upcoming</b> shows those still ahead, soonest first (this week’s in green); <b>Last 30 Days</b>, <b>Last 90 Days</b> and <b>All</b> show the ones already held too, newest first.</td></tr>' +
-    '<tr><td><b>Didn’t Go to Plan</b></td><td>Requests the Scheduler didn’t book itself: scheduled outside the system, cancelled, or couldn’t schedule, newest first, each with the reason. Pick Last 30 Days, Last 90 Days or All at the top. One without a reason has an <b>Add Why</b> button: say why, and whether it was about how the Scheduler handled it or outside its control. The Scheduler has Claude group the reasons, and Statistics shows them under <b>What to Learn From</b>.</td></tr>' +
+    '<tr><td><b>Didn’t Go to Plan</b></td><td>Requests the Scheduler didn’t book itself: scheduled outside the system, cancelled, or couldn’t schedule, newest first, each with the reason. Pick Last 30 Days, Last 90 Days or All at the top. One without a reason has an <b>Add Why</b> button: say why, and whether it was about how the Scheduler handled it or outside its control. The Scheduler has Claude group the reasons, and Statistics shows them under <b>What to Learn From</b>. It counts from the December 2 level set: older ones stay in All Requests and Statistics, and nobody needs to add reasons for them.</td></tr>' +
     '<tr><td><b>Waiting on the Person Who Asked</b></td><td>Shows only when someone at MISMO asked for a meeting and has a choice to make (for example No Time Works Yet). It shows what they’re choosing and the day it comes to you and Vanessa if they haven’t chosen. These don’t count in Needs You. You can step in any time.</td></tr>' +
     '<tr><td><b>Booked by the Scheduler</b></td><td>Shows only to you and Vanessa, and only when there’s something new: meetings the Scheduler booked on its own, or that the person at MISMO who asked chose. It’s just so you know; press <b>Got It</b> to clear one from your Dashboard (Vanessa’s stays until she does too). It also drops off once the meeting is over.</td></tr>' +
     '<tr><td><b>Latest Activity</b></td><td>Everything the Scheduler and the team did, newest first.</td></tr></tbody></table>' +
@@ -3570,7 +3576,7 @@ function viewStats(app) {
   var tiles = el('div', 'stiles');
   [['var(--c1)', 'Requests', reqs.length, rangeName.toLowerCase() + ' · each meeting once'],
    ['var(--c3)', 'Booked', booked.length, 'by the Scheduler · ' + pctOf(booked.length, finished) + ' of finished · ' + upcoming + ' still ahead'],
-   ['var(--c2)', 'Didn’t Go to Plan', notPlan.length, pctOf(notPlan.length, finished) + ' of finished · ' + notPlan.filter(function (r) { return !(r.outcome && r.outcome.why); }).length + ' without a reason'],
+   ['var(--c2)', 'Didn’t Go to Plan', notPlan.length, pctOf(notPlan.length, finished) + ' of finished · ' + notPlan.filter(function (r) { return !(r.outcome && r.outcome.why) && sinceLevelSet(r); }).length + ' without a reason'],
    ['var(--c4)', 'In Progress', open.length, open.filter(needsYou).length + ' need you'],
    ['var(--c1)', 'Time to Book', dur(avg(toBook)), 'on average, request to booked'],
    ['var(--c3)', 'Guest Reply Time', dur(avg(replies)), 'on average, poll to answer']
@@ -3603,13 +3609,13 @@ function viewStats(app) {
 
   row();
   /* ---- why requests didn't go to plan (Jonna, Nov 27: so the Scheduler learns) ---- */
-  var cz = function (c) { return notPlan.filter(function (r) { var O = r.outcome || {}; return c === 'none' ? !O.why : O.why && (O.cause || 'unknown') === c; }).length; };
+  var cz = function (c) { return notPlan.filter(function (r) { var O = r.outcome || {}; return c === 'none' ? !O.why && sinceLevelSet(r) : c === 'old' ? !O.why && !sinceLevelSet(r) : O.why && (O.cause || 'unknown') === c; }).length; };
   L.appendChild(mixPanel('Why Requests Didn’t Go to Plan', plural(notPlan.length, 'request', 'requests'), [
     { t: 'How the Scheduler handled it', v: cz('scheduler'), k: 'var(--c2)' }, { t: 'Outside its control', v: cz('outside'), k: 'var(--c1)' },
-    { t: 'Not sure', v: cz('unknown'), k: 'var(--c3)' }, { t: 'No reason given yet', v: cz('none'), k: 'var(--c4)' }
+    { t: 'Not sure', v: cz('unknown'), k: 'var(--c3)' }, { t: 'No reason given yet', v: cz('none'), k: 'var(--c4)' }, { t: 'Before the Dec 2 level set', v: cz('old'), k: 'var(--c5, #9fb3c8)' }
   ], 'Everything in this period was booked by the Scheduler.'));
   var les = {};
-  notPlan.forEach(function (r) { var O = r.outcome || {}, k = O.lesson || (O.why ? 'Not sorted yet' : 'No reason given yet'); les[k] = les[k] || { t: k, v: 0, sch: 0 }; les[k].v++; if (O.cause === 'scheduler') les[k].sch++; });
+  notPlan.forEach(function (r) { var O = r.outcome || {}, k = O.lesson || (O.why ? 'Not sorted yet' : sinceLevelSet(r) ? 'No reason given yet' : 'Before the Dec 2 level set'); les[k] = les[k] || { t: k, v: 0, sch: 0 }; les[k].v++; if (O.cause === 'scheduler') les[k].sch++; });
   var lesRows = Object.keys(les).map(function (k) { var x = les[k]; return { t: x.t, v: x.v, x: x.sch ? x.sch + ' the Scheduler’s' : '', tip: x.v + ' requests' }; }).sort(function (a, b) { return b.v - a.v || a.t.localeCompare(b.t); });
   R.appendChild(barsPanel('What to Learn From', 'reasons, grouped', lesRows, 'No reasons yet. Each one added on the Dashboard or by email shows here, grouped by Claude.', notPlan.length ? 'The reasons the Scheduler could do something about point to what to change next.' : ''));
 
