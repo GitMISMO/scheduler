@@ -1141,7 +1141,7 @@ function isSuperseded(r) { return !!(r && r.status === 'cancelled' && (r.closed 
 /* Level set (Jonna, Dec 2: "level set the didn't go as planned, we're not going to go back"): what
    didn't go to plan before this moment is history. The Dashboard (tile, section, ring) counts from here,
    and nobody is asked for a reason on the older ones. Statistics still count them, as history. */
-var NP_LEVEL_SET = Date.parse('2026-12-02T20:30:00Z');
+var NP_LEVEL_SET = Date.parse('2026-12-02T05:00:00Z');   /* the start of Dec 2, Eastern */
 function finishedAt(r) { return r.status === 'booked' ? (r.bookedAt || r.updatedAt || 0) : (r.closedAt || r.updatedAt || 0); }
 function sinceLevelSet(r) { return PREVIEW || finishedAt(r) >= NP_LEVEL_SET; }
 function outcomeKind(r) {
@@ -3189,7 +3189,7 @@ function viewDash(app) {
   var notPlan = all.filter(function (r) { return outcomeKind(r) && sinceLevelSet(r) && finishedAt(r) > now - 30 * 864e5; });
   var npc = function (k) { return notPlan.filter(function (r) { return outcomeKind(r) === k; }).length; }, noWhy = notPlan.filter(function (r) { return !(r.outcome && r.outcome.why); }).length;
   tiles.appendChild(ktile({ k: '#a78bfa', ic: DICON.miss, lab: 'Didn’t Go to Plan', v: notPlan.length,
-    sub: notPlan.length ? [npc('outside') ? npc('outside') + ' outside the system' : '', npc('cancelled') ? npc('cancelled') + ' cancelled' : '', npc('unscheduled') ? npc('unscheduled') + ' couldn’t schedule' : ''].filter(Boolean).join(' · ') : 'last 30 days: all booked by the Scheduler',
+    sub: notPlan.length ? [npc('outside') ? npc('outside') + ' outside the system' : '', npc('cancelled') ? npc('cancelled') + ' cancelled' : '', npc('unscheduled') ? npc('unscheduled') + ' couldn’t schedule' : ''].filter(Boolean).join(' · ') : (all.some(function (r) { return outcomeKind(r) && !sinceLevelSet(r); }) && now - NP_LEVEL_SET < 30 * 864e5 ? 'none since the Dec 2 level set' : 'last 30 days: all booked by the Scheduler'),
     cap: notPlan.length ? (noWhy ? noWhy + ' still need a reason' : 'Every one has a reason') : 'Last 30 days', parts: notPlan.length ? [{ v: npc('outside'), k: '#a78bfa', t: 'Outside the system' }, { v: npc('cancelled'), k: '#9fb3c8', t: 'Cancelled' }, { v: npc('unscheduled'), k: '#ff8f7d', t: 'Couldn’t schedule' }] : [{ v: 1, k: '#5fd39a' }],
     go: function () { var t = $('#dash-notplan'); if (t) t.scrollIntoView({ behavior: RED() ? 'auto' : 'smooth', block: 'start' }); } }));
   app.appendChild(tiles);
