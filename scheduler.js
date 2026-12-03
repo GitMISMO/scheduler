@@ -1154,12 +1154,18 @@ function outcomeKind(r) {
 function closeDialog(req, preset, editOnly) {
   req = getReq(req.id) || req;
   var O = req.outcome || {}, kind = editOnly ? (outcomeKind(req) || O.kind || 'cancelled') : (preset || 'cancelled'), pg = polledGuests(req);
-  var D = dialog(editOnly ? 'Why Didn’t It Go to Plan?' : 'Close This Request');
+  /* a meeting the Scheduler (or someone) booked that was then set up again by hand (Jonna, Dec 3:
+     Marlon was left off the invite, so it was rescheduled outside the system) */
+  var bookedHere = !editOnly && req.status === 'booked' && !req.bookedOutside;
+  var bSl = bookedHere ? slotById(req, req.chosen) : null, bEv = bookedHere && req.robot && req.robot.invite && req.robot.invite.eventId;
+  if (bookedHere) kind = 'outside';
+  var D = dialog(editOnly ? 'Why Didn’t It Go to Plan?' : bookedHere ? 'Rescheduled Outside the System' : 'Close This Request');
   var b = D.body;
   var kinds = [['outside', 'Scheduled Outside the System', 'Someone set the meeting up themselves, for example their own Outlook invitation.'],
     ['cancelled', 'Cancelled', 'The meeting isn’t being scheduled any more.'],
     ['unscheduled', 'Couldn’t Schedule', 'We tried, and no time worked.'],
     ['duplicate', 'It’s a Duplicate', 'Another request is for the same meeting. Left out of Statistics.']];
+  if (bookedHere) kinds = [['outside', 'Rescheduled Outside the System', 'The meeting was set up again outside the Scheduler, for example with your own Outlook invitation.']];
   var kl = el('div', 'outpick'); kl.setAttribute('role', 'radiogroup');
   kinds.forEach(function (k) {
     var lab = el('label', 'outopt' + (k[0] === kind ? ' on' : ''), '<input type="radio" name="okind" value="' + k[0] + '"' + (k[0] === kind ? ' checked' : '') + '><span><b>' + esc(k[1]) + '</b><small>' + esc(k[2]) + '</small></span>');
@@ -1173,6 +1179,14 @@ function closeDialog(req, preset, editOnly) {
   var cw = el('div', 'causepick');
   cw.innerHTML = '<span class="small">Was it about how the Scheduler handled it?</span><div class="seg">' + Object.keys(CAUSE).map(function (c) { return '<label class="' + ((O.cause || 'unknown') === c ? 'on' : '') + '"><input type="radio" name="ocause" value="' + c + '"' + ((O.cause || 'unknown') === c ? ' checked' : '') + '>' + esc(CAUSE[c]) + '</label>'; }).join('') + '</div>';
   b.appendChild(cw);
+  /* the Scheduler's own Outlook invitation for a time still ahead: cancel it, so nobody keeps the old one */
+  var ccb = null;
+  if (bookedHere && bEv && bSl && bSl.e > Date.now()) {
+    var cl = el('label', 'small'); cl.style.cssText = 'display:flex;gap:8px;align-items:flex-start;margin-top:14px';
+    ccb = el('input'); ccb.type = 'checkbox'; ccb.checked = true; ccb.style.cssText = 'width:auto;margin-top:3px';
+    cl.appendChild(ccb); cl.appendChild(el('span', '', 'Cancel the Scheduler’s Outlook invitation for ' + esc(slotLabel(bSl, VIEW_TZ, true)) + '. Everyone on it gets Outlook’s cancellation.'));
+    b.appendChild(cl);
+  }
   /* cancelling while the poll is out: Vanessa or Jonna can tell the guests (pressing Close is the approval) */
   var tellOn = !editOnly && pg.length && canApprove() && req.status !== 'cancelled';
   var tl = el('label', 'small'); tl.style.cssText = 'display:flex;gap:8px;align-items:flex-start;margin-top:14px';
@@ -1189,7 +1203,7 @@ function closeDialog(req, preset, editOnly) {
   }
   kl.onchange = sync; cw.onchange = sync; tcb.onchange = sync; sync();
   D.foot.appendChild(btn('Cancel', 'ghost', D.close));
-  D.foot.appendChild(btn(editOnly ? 'Save' : 'Close the Request', editOnly ? '' : 'danger', function () {
+  D.foot.appendChild(btn(editOnly ? 'Save' : bookedHere ? 'Save' : 'Close the Request', editOnly || bookedHere ? '' : 'danger', function () {
     var k = ($('input[name=okind]:checked', kl) || {}).value, why = $('textarea', wl).value.trim().slice(0, 600), cause = ($('input[name=ocause]:checked', cw) || {}).value || 'unknown';
     if (!k) { say.innerHTML = '<span style="color:var(--bad)">Pick what happened.</span>'; return; }
     var r = clone(getReq(req.id) || req), now = Date.now(), wasAuto = r.robot && r.robot.auto, edit = {}, msg;
@@ -1212,11 +1226,12 @@ function closeDialog(req, preset, editOnly) {
         r.status = 'cancelled'; r.closed = 'unscheduled'; r.closedAt = now; r.closedBy = me().name;
       }
       if (tellOn && (k === 'cancelled' || k === 'unscheduled') && tcb.checked) edit.cancelNotice = { by: me().name, at: now, note: '' };
-      msg = (editOnly ? 'Why it didn’t go to plan: ' : 'Closed: ' + OUT_KIND[k].n.toLowerCase() + (why ? ', because ' : '')) + (why ? '“' + why + '”' : editOnly ? '(no reason)' : '') + ' · ' + CAUSE[cause];
+      if (ccb && ccb.checked && k === 'outside') { edit.cancelInvite = { state: 'todo', eventId: bEv, comment: 'This meeting has been rescheduled.', at: now, by: me().name }; }
+      msg = (editOnly ? 'Why it didn’t go to plan: ' : bookedHere ? 'Rescheduled outside the system' + (edit.cancelInvite ? ' (the Scheduler’s invitation is being cancelled)' : '') + (why ? ', because ' : '') : 'Closed: ' + OUT_KIND[k].n.toLowerCase() + (why ? ', because ' : '')) + (why ? '“' + why + '”' : editOnly ? '(no reason)' : '') + ' · ' + CAUSE[cause];
     }
     if (Object.keys(edit).length) r.robotEdit = edit;
     put(r, msg); D.close();
-    toast(k === 'duplicate' ? 'Closed as a duplicate.' : edit.cancelNotice ? 'Closed. The people who got the poll hear from scheduling@mismo.org within a few minutes.' : editOnly ? 'Saved. The Scheduler sorts the reason with the others in Statistics.' : 'Closed. It’s under Didn’t Go to Plan on the Dashboard.');
+    toast(bookedHere ? 'Saved. It’s under Didn’t Go to Plan on the Dashboard' + (edit.cancelInvite ? ', and the old invitation is cancelled within a few minutes.' : '.') : k === 'duplicate' ? 'Closed as a duplicate.' : edit.cancelNotice ? 'Closed. The people who got the poll hear from scheduling@mismo.org within a few minutes.' : editOnly ? 'Saved. The Scheduler sorts the reason with the others in Statistics.' : 'Closed. It’s under Didn’t Go to Plan on the Dashboard.');
   }, editOnly ? 'check' : null));
 }
 function closeDuplicate(req) { closeDialog(req, 'duplicate'); }
@@ -1970,9 +1985,11 @@ function viewDetail(app, req) {
         ba.appendChild(btn(sl.e > Date.now() ? 'Move Meeting' : 'Reschedule Meeting', 'ghost', function () { openMove(req); }, 'cal'));
         if (sl.e > Date.now()) ba.appendChild(btn('Cancel Meeting', 'ghost', function () { cancelMeeting(req); }));
       }
+      if (!req.bookedOutside) ba.appendChild(btn('Rescheduled Outside', 'ghost', function () { closeDialog(req, 'outside'); }));
     } else if (editable && !req.bookedOutside) {
       ba.appendChild(btn('Draft the confirmation email', 'ghost', function () { openDraft(req, 'confirm'); }, 'spark'));
       ba.appendChild(btn('Pick a different time', 'ghost', function () { var r = clone(req); r.status = ''; r.chosen = null; put(r, 'Reopened to pick a different time'); }));
+      ba.appendChild(btn('Rescheduled Outside', 'ghost', function () { closeDialog(req, 'outside'); }));
     }
     bk.appendChild(ba); app.appendChild(bk);
   }
@@ -3462,7 +3479,7 @@ var HELP = [
     ['Can it send an invite for a time that’s already agreed?', 'Yes. Open the request and press <b>Send an Invite</b> (or choose <b>Send an Invite for a Set Time</b> right after starting a New Request), pick the day and time, and press <b>Send the Invite</b>. It shows who from MISMO is busy then, and won’t use a time when the Zoom room is taken. Within a few minutes everyone gets the Outlook invitation from scheduling@mismo.org with the Zoom link, and any poll that was out stops. Only Vanessa and Jonna see the button. By email, write to scheduling@mismo.org asking for an invite at a set day and time (“please send an invite for Tuesday, Dec 1 at 2 ET with …”): there’s no poll; if everyone from MISMO is free it’s booked and the invitation goes out, and if not, you’re told why.'],
     ['How do I close a request that didn’t work out?', 'Open it and press <b>Close This Request</b> (at the bottom, under History). Pick what happened (Scheduled Outside the System, Cancelled, Couldn’t Schedule, or a duplicate), say why, and whether it was about how the Scheduler handled it or outside its control. The person who asked can do the same by email: the email they get when their request starts has <b>It Was Scheduled Outside the System</b> and <b>Cancel This Request</b> buttons, or they can reply with “Cancel this Request”. Their reason is kept, and Claude groups every reason under What to Learn From in Statistics.'],
     ['What happens when I cancel a request whose poll is out?', 'The poll stops, and anyone who opens their link sees that it’s no longer being scheduled. Vanessa and Jonna also get the choice to email everyone who got the poll (with a note, for example “A new poll with fresh times will follow.”). Nothing is emailed unless you choose it. If you cancelled without telling them, open the cancelled request and press <b>Tell the Guests</b>.'],
-    ['How do I move or cancel a booked meeting?', 'Open the request and press <b>Move Meeting</b> (pick a day and time; it shows who from MISMO is free) or <b>Cancel Meeting</b>. The Scheduler cancels the old Outlook invitation and sends a new one, or sends everyone Outlook’s cancellation. Guests can also reply to their invitation with a time that suits them: if everyone from MISMO is free then, the move waits for the person who asked (if they’re at MISMO) or Vanessa or Jonna to approve, since the other guests haven’t agreed to it. Meetings booked before November 7 can be moved too, but their old invitation has to be deleted in Outlook by hand.'],
+    ['How do I move or cancel a booked meeting?', 'Open the request and press <b>Move Meeting</b> (pick a day and time; it shows who from MISMO is free) or <b>Cancel Meeting</b>. The Scheduler cancels the old Outlook invitation and sends a new one, or sends everyone Outlook’s cancellation. Guests can also reply to their invitation with a time that suits them: if everyone from MISMO is free then, the move waits for the person who asked (if they’re at MISMO) or Vanessa or Jonna to approve, since the other guests haven’t agreed to it. Meetings booked before November 7 can be moved too, but their old invitation has to be deleted in Outlook by hand. If the meeting was set up again outside the Scheduler, press <b>Rescheduled Outside</b>: say why, and it can cancel the Scheduler’s old invitation for you.'],
     ['Where do old requests go?', 'A month after the meeting (or a month after a request was closed without one), the Scheduler moves it to a monthly archive so the working file stays small. Archived requests still show in All Requests (Past), Couldn’t Schedule, Statistics and search, marked Archived and read-only. Emails in the scheduling inbox are trimmed to the newest message after two weeks and cleared after 120 days; the request keeps its own copy of what was asked.'],
     ['What if a guest emails their times instead of using the link?', 'The Scheduler reads the reply. Times on the poll count as their answer; a new time they suggest is booked (or added to the poll when there are other guests) if everyone from MISMO is free. Vanessa gets a Reply About email saying what it did. Vague replies change nothing.'],
     ['What if someone from MISMO is out of office?', 'If they’re out for all the days asked for, the Scheduler doesn’t wait for them. It goes ahead with the others from MISMO and sends them the invitation as optional. The request shows them under Optional from MISMO. It never drops the person who asked, or the only person from MISMO on the meeting. If they’re out for only part of the time, it simply offers the days they’re back.'],
@@ -3895,6 +3912,7 @@ if (PREVIEW) {
    to every button as it appears, so new dialogs and panels get it too. A button that already has
    its own title keeps it. ---- */
 var TIPS = [
+  [/^rescheduled outside$/i, 'The meeting was set up again outside the Scheduler. You say why, it moves to Didn’t Go to Plan, and the Scheduler’s old invitation can be cancelled.'],
   [/^approve this time$|^approve$/i, 'Book this time. Everyone gets the Outlook invitation with the Zoom link within a few minutes.'],
   [/^approve the move$/i, 'Move the meeting to the time the guest asked for. Outlook cancels the old invitation and sends the new one.'],
   [/^keep the current time$/i, 'Leave the meeting where it is. Reply to the guest yourself if they need to hear why.'],
