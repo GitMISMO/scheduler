@@ -7,17 +7,18 @@
    A request holds its MISMO people (Team HQ ids), its outside guests (each with a
    private link code), the times offered, everyone's answers, and a short log.
 
-   Read, never written: Team HQ's people list and each person's Outlook availability
-   (team-hq/data/people, team-hq/data/cal-<id>) — the same files Team HQ shows.
-   Written to Team HQ: one task per request that is waiting on replies,
-   "Follow up: <meeting>", owned by the organizer, due on the follow-up date, and
-   marked Done once everyone has answered or the meeting is booked. That is the
+   Read, never written: Team HQ's people list (team-hq/data/people). Outlook
+   free/busy comes from data/availability.json here (the "Scheduler - Team
+   Availability" flow, every 30 minutes; see WHO IS FREE below).
+   Written to Team HQ: one task per request (id sched-<request id>) on the
+   organizer's board, "Approve a time", "Needs a look" or "Follow up: <meeting>"
+   (due on the follow-up date), marked Done once it's settled. That is the
    reminder: it lands on the organizer's Team HQ board on the right day whether or
    not anyone opens the Scheduler.
 
    Outside guests answer at respond.html through two relay routes that need no
    sign-in (POST /scheduler/poll/view and /scheduler/poll/answer; see the README).
-   Until those are switched on, staff type guests' answers in by hand.
+   If they stop answering it's a System Health line, and staff can type answers in.
 
    Storage keys: tools:scheduler:<name>. Never localStorage.clear().
    ========================================================================== */

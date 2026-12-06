@@ -27,6 +27,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: The page checks (npm test), including the page safety list
         run: npm test
+      - name: The same checks with the clock on Nov 30 and New Year's Eve (CN-290, no check may depend on today's date)
+        run: npm run test:dates
 
   # Publish only after every check above passed, and only from main. Packaging and publishing are two jobs,
   # as in the Assessor Portal, so a re-run of a failed publish re-runs only the publish.

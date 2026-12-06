@@ -25,13 +25,14 @@ sample data and save nothing.
 | What | Where |
 |---|---|
 | Requests | `scheduler-data/data/requests.json`, shaped `{docs:{<id>:{…}}}`. One file. Each save sends the sha it read, and a 409 is re-applied on top. |
-| The team list and Outlook availability | **Read only**, from Team HQ: `team-hq/data/people` and `team-hq/data/cal-<person>` (the files Team HQ's Power Automate flow already writes). |
-| Follow-up reminders | **Written to Team HQ** as one task per request (`team-hq/data/tasks`, id `sched-<request id>`), titled "Follow up: <meeting>", owned by the organizer and due on the follow-up date. It is set to Done when everyone has answered, the meeting is booked or it is cancelled. That puts the reminder on the organizer's Team HQ board on the right day, whether or not anyone opens the Scheduler. |
+| The team list | **Read only**, from Team HQ: `team-hq/data/people`, when the page opens. |
+| Outlook availability | `scheduler-data/data/availability.json`: free/busy only (one 30-minute slot string per person for 21 days, for staff and the two Zoom rooms, info@ and membership@), written every 30 minutes by the Power Automate flow "Scheduler - Team Availability" through the save relay. Older than 6 hours, no new times are offered. |
+| Team HQ reminders | **Written to Team HQ** as one task per request (`team-hq/data/tasks`, id `sched-<request id>`) on the organizer's board: "Approve a time: <meeting>", "Needs a look: <meeting>", or "Follow up: <meeting>" due on the follow-up date. It is set to Done when everyone has answered, the meeting is booked or it is cancelled, so the reminder is on the right board on the right day whether or not anyone opens the Scheduler. The page writes only its own `sched-` tasks, when someone saves a request. |
 | Drafting emails | The relay's Ask route (`POST /scheduler/ask`). Needs `"ask": true` on the project. Without it, the page falls back to standard wording. |
 | Emailed requests (Incoming tab) | `scheduler-data/data/inbox.json`. A Power Automate flow on scheduling@mismo.org adds each new email through `POST /scheduler/inbox/add` (flow key; it can only add). Staff mark each one *started* (linked to a request) or *set aside*. |
 | Automatic scheduling | The **Scheduler Robot** in `scheduler-data` (`robot/`, run by GitHub Actions) acknowledges each emailed request, books from the times the person offered when it can, otherwise sends the poll (the person who asked gets one Poll Sent email listing who it went to), keeps the poll current, reminds, and books. Its working notes live in each request's `robot` field, which this page never overwrites except through **Take Over** / **Hand Back**. See `scheduler-data/robot/README.md`. |
 | Sending email | Everything goes out from scheduling@mismo.org through the Power Automate flow "Scheduler - Send Emails", called by the robot. A poll sent by hand from this page is written to `data/outbox.json`; the robot sends it on its next run. |
-| Outside guests' answers | Two no-sign-in relay routes, `POST /scheduler/poll/view` and `/poll/answer` (relay request 11). Until they're live, the page says so and staff enter answers by hand. |
+| Outside guests' answers | Two no-sign-in relay routes, `POST /scheduler/poll/view` and `/poll/answer`; each saves only that guest's answer. A guest whose network blocks the poll page can send back a Times Form (PDF) instead, which the robot reads. If the routes stop answering, it's a line on System Health and staff can enter answers by hand. |
 
 A person needs **Scheduler** access (Edit or View) in People & Access. To see Outlook availability and get
 the Team HQ reminders, they also need **Team HQ** access, which every staff member already has. Without it
@@ -57,7 +58,9 @@ then a dialog. The page adds no history steps of its own and doesn't change the 
 from an email or a Team HQ task still opens that request.
 
 Before uploading, run the page checks: `npm install` once, then `npm test` (`tests/run.js`, a headless
-browser on the preview's sample data, with `/assets/back.js` read from the live copy).
+browser on the preview's sample data, with `/assets/back.js` read from the live copy). `npm run test:dates`
+runs them again with the page's clock on Nov 30 and on New Year's Eve (CN-290), so no check depends on today's date;
+never write a check that assumes today's date, month or year (fix the clock with `opts.clock`, or build dates from it).
 
 **Going live: Checks and Publish (CN-234).** Every change pushed to `main` runs `.github/workflows/checks.yml`:
 it runs `npm test` first and puts the page live at resources.mismo.org/scheduler/ only if every check passes
