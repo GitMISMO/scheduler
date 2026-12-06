@@ -196,6 +196,41 @@ const noErrors = errs => expect(!errs.length, 'Page errors:\n' + errs.join('\n')
     }
   });
 
+  /* Page safety list (CN-234, Dec 6, 2026): each page carries a Content-Security-Policy naming the only places it
+     may load code from or send data to, before any script runs; and nothing the page really uses is blocked by it. */
+  const RELAY_HOST = 'https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws';
+  await check('Page safety list (Content-Security-Policy) is on every page', async () => {
+    for (const f of fs.readdirSync(ROOT).filter(f => f.endsWith('.html'))) {
+      const html = fs.readFileSync(path.join(ROOT, f), 'utf8');
+      const m = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/i.exec(html);
+      expect(m, f + ' has no page safety list (<meta http-equiv="Content-Security-Policy">)');
+      const first = html.search(/<script\b/i);
+      expect(first < 0 || m.index < first, f + ': the safety list must come before the first <script>');
+      const dir = {};
+      m[1].split(';').map(x => x.trim()).filter(Boolean).forEach(d => { const p = d.split(/\s+/); dir[p[0]] = p.slice(1); });
+      for (const d of ['default-src', 'script-src', 'connect-src', 'object-src', 'base-uri', 'form-action'])
+        expect(dir[d], f + ': the safety list is missing ' + d);
+      expect(dir['default-src'].join(' ') === "'self'", f + ": default-src should be 'self' only");
+      expect(!dir['script-src'].some(x => x === '*' || /^https?:$/.test(x) || /^https?:\/\//.test(x) || x === "'unsafe-eval'" || x === 'data:' || x === 'blob:'),
+        f + ': script-src may load code only from this site: ' + dir['script-src'].join(' '));
+      expect(dir['connect-src'].includes(RELAY_HOST), f + ': connect-src must name the save relay');
+      expect(dir['connect-src'].every(x => x === "'self'" || x === RELAY_HOST), f + ': connect-src may send data only to this site and the save relay: ' + dir['connect-src'].join(' '));
+      expect(dir['object-src'].join(' ') === "'none'", f + ": object-src should be 'none'");
+    }
+  });
+
+  await check('Page safety list blocks nothing the pages use', async () => {
+    const relay = async () => ({ status: 404, body: { error: 'NOT_FOUND' } });
+    for (const o of [{}, { live: true, relay }, { path: 'respond.html' }]) {
+      const s = await open(opts(o));
+      if (!o.path) for (const tab of ['stats', 'health', 'help', 'dash']) { await s.page.click('[data-hq="' + tab + '"]'); await s.page.waitForTimeout(300); }
+      const meta = await s.page.evaluate(() => !!document.querySelector('meta[http-equiv="Content-Security-Policy"]'));
+      expect(meta, (o.path || 'index.html') + ' loaded without its safety list');
+      expect(!s.csp.length, (o.path || 'index.html') + (o.live ? ' (signed in)' : '') + ' was blocked by its safety list:\n' + s.csp.join('\n'));
+      await s.close();
+    }
+  });
+
   await browser.close();
   const failed = results.filter(r => !r.ok);
   console.log('\n' + (results.length - failed.length) + ' of ' + results.length + ' checks passed.');
