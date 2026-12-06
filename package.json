@@ -3,7 +3,8 @@
   "private": true,
   "description": "Scheduler: the page checks",
   "scripts": {
-    "test": "node tests/run.js"
+    "test": "node tests/run.js",
+    "test:dates": "TEST_CLOCK=2026-11-30T15:00:00Z node tests/run.js && TEST_CLOCK=2027-01-01T04:30:00Z node tests/run.js"
   },
   "devDependencies": {
     "playwright": "1.63.0"

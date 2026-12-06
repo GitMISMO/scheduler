@@ -36,7 +36,10 @@ async function open(opts = {}) {
   /* anything the page safety list (Content-Security-Policy, CN-234) blocked */
   const csp = [];
   page.on('console', m => { if (/Content Security Policy/i.test(m.text())) csp.push(m.text()); });
+  /* TEST_CLOCK (CN-290): run every check with the page's clock on another date (the last day of a month,
+     Dec 31) to prove no check depends on today's date: npm run test:dates */
   if (opts.clock) await page.clock.install({ time: opts.clock });
+  else if (process.env.TEST_CLOCK) await page.clock.install({ time: Date.parse(process.env.TEST_CLOCK) });
   const base = opts.live ? LIVE : HOST;
   await page.route('**/*', async r => {
     const u = r.request().url();
