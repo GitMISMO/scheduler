@@ -1,6 +1,7 @@
-# Checks every change to the Scheduler (CN-234, Dec 6, 2026). See README, "Updating".
-# The publish step (only after these checks pass) is added once Pages' source is switched to GitHub Actions.
-name: Checks
+# Checks every change to the Scheduler, and publishes it only when every check passes (CN-234, Dec 6, 2026).
+# See README, "Updating". Pages' source is GitHub Actions: a change that fails a check is not published, and
+# resources.mismo.org/scheduler/ stays as it was until the next change passes. Built like the Assessor Portal's.
+name: Checks and Publish
 
 on:
   push:
@@ -28,3 +29,39 @@ jobs:
         run: npm test
       - name: The same checks with the clock on Nov 30 and New Year's Eve (CN-290, no check may depend on today's date)
         run: npm run test:dates
+
+  # Publish only after every check above passed, and only from main. Packaging and publishing are two jobs,
+  # as in the Assessor Portal, so a re-run of a failed publish re-runs only the publish.
+  package:
+    needs: check
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Package the page exactly as it is in the repository
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v4

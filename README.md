@@ -62,8 +62,11 @@ browser on the preview's sample data, with `/assets/back.js` read from the live 
 runs them again with the page's clock on Nov 30 and on New Year's Eve (CN-290), so no check depends on today's date;
 never write a check that assumes today's date, month or year (fix the clock with `opts.clock`, or build dates from it).
 
-**Checks on every change (CN-234).** Every push to `main` and every pull request runs
-`.github/workflows/checks.yml` (`npm test`). The page still goes live from `main` through GitHub Pages as before.
+**Going live: Checks and Publish (CN-234).** Every change pushed to `main` runs `.github/workflows/checks.yml`:
+it runs `npm test` first and puts the page live at resources.mismo.org/scheduler/ only if every check passes
+(GitHub Pages' source is GitHub Actions, not the branch). A change that fails a check is not published and the
+live page stays as it was; fix it and push again. A pull request runs the checks without publishing. To roll
+back, revert the change on `main` (or run Checks and Publish by hand from an earlier commit).
 
 **Page safety list (CN-234).** `index.html` and `respond.html` each start with a Content-Security-Policy that
 names the only places the page may load code from (this site) or send data to (this site and the save relay),
