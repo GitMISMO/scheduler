@@ -30,7 +30,9 @@ const FAKE_SESSION = (who = ['vrios@mismo.org', 'Vanessa Rios']) => `window.Reso
 
 async function open(opts = {}) {
   const browser = opts.browser || await launch();
-  const page = await browser.newPage({ viewport: { width: opts.w || 1440, height: opts.h || 900 } });
+  const viewport = { width: opts.w || 1440, height: opts.h || 900 };
+  /* opts.context: the page gets its own browser context (the accessibility scan needs one) */
+  const page = opts.context ? await (await browser.newContext({ viewport })).newPage() : await browser.newPage({ viewport });
   const errs = [];
   page.on('pageerror', e => errs.push(e.message));
   /* anything the page safety list (Content-Security-Policy, CN-234) blocked */
@@ -62,7 +64,7 @@ async function open(opts = {}) {
   });
   await page.goto(base + (opts.path || '') + (opts.hash || ''));
   await page.waitForTimeout(opts.settle || 2500);
-  return { browser, page, errs, csp, close: () => opts.browser ? page.close() : browser.close() };
+  return { browser, page, errs, csp, close: () => opts.context ? page.context().close() : opts.browser ? page.close() : browser.close() };
 }
 
 /* The shared Back-button helper (resources.mismo.org/assets/back.js) is tested as it is live:

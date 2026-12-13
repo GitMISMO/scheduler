@@ -2,6 +2,7 @@
 
 One line per change people would notice. Newest first.
 
+- Dec 12, 2026: Browser tests now scan every page for accessibility problems (CN-499, sched-a11y), and the problems found are fixed (low-contrast grey and amber text, nested buttons, unlabeled chart parts). Errors on people's screens now go into the health report as Page Errors, so the Failure Watcher sees them (sched-errs).
 - Dec 6, 2026: Safety for every system (CN-290): System Health's Data Storage line now watches every Scheduler data file against 70% of the save relay's 1 MB (716,800 bytes) and names any file over it; that also makes the robot's timed run fail, so the Failure Watcher sees it. The page and robot checks now also run with the clock on Nov 30 and New Year's Eve, so none depends on today's date. The README's notes on where availability comes from, the Team HQ reminders and the guest answer routes are brought up to date (CN-263).
 - Dec 6, 2026: A page safety list (Content-Security-Policy) on the Scheduler and the guest answer page, so only MISMO's own code can run and data can only go to MISMO's save relay (CN-234, sched-csp). The page checks now run on every change, and changes go live only after they pass (Checks and Publish, sched-gate).
 - Dec 5, 2026: Health alerts now go to the Failure Watcher, which emails Jonna only when she needs to approve something (CN-180). The robot writes `data/health-report.json` in scheduler-data each run; Vanessa still gets the Scheduler Health emails, now without Jonna copied. System Health is unchanged.

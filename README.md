@@ -62,6 +62,10 @@ browser on the preview's sample data, with `/assets/back.js` read from the live 
 runs them again with the page's clock on Nov 30 and on New Year's Eve (CN-290), so no check depends on today's date;
 never write a check that assumes today's date, month or year (fix the clock with `opts.clock`, or build dates from it).
 
+**Accessibility scan (CN-499, sched-a11y).** `npm test` also scans every page (Dashboard, Statistics, System Health, Help, in light and dark, and `respond.html`) with axe (`@axe-core/playwright`, WCAG 2.1 A and AA: labels, contrast, names, keyboard use) and fails on any problem. If a problem truly can't be fixed yet, list its rule in `A11Y_ACCEPTED` in `tests/run.js` with the reason; it starts empty. New text colors must keep 4.5:1 contrast (`--ink-3` and `--warn` were darkened for this).
+
+**Page errors (CN-499, sched-errs).** An uncaught error or unhandled promise rejection on a signed-in page is written (message, file and line, which tab, how many times; never a name, email or request text) to `scheduler-data/data/page-errors.json` through the relay's `/data/page-errors`, at most once every 5 minutes (`reportPageError` in `scheduler.js`). The robot reads it and a Page Errors check goes amber when there is one in the last day, so it is in `health-report.json` for the Failure Watcher (key `pageErrors`). Preview pages report nothing.
+
 **Going live: Checks and Publish (CN-234).** Every change pushed to `main` runs `.github/workflows/checks.yml`:
 it runs `npm test` first and puts the page live at resources.mismo.org/scheduler/ only if every check passes
 (GitHub Pages' source is GitHub Actions, not the branch). A change that fails a check is not published and the

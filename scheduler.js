@@ -173,6 +173,33 @@ function call(proj, path, method, body, noAuth) {
 }
 function readData(proj, name) { return call(proj, '/data/' + encodeURIComponent(name), 'GET'); }
 function writeData(proj, name, content, sha) { return call(proj, '/data/' + encodeURIComponent(name), 'PUT', { content: content, sha: sha || null }); }
+/* sched-errs: errors on people's screens go to data/page-errors.json, which the robot reads into the health
+   report (the Failure Watcher sees them as "Page Errors"). Only the error's own text, file and line and which
+   tab: never a name, an email or anything from a request. Sent at most once every 5 minutes, newest 30 kept
+   for 7 days; a failed send is dropped quietly (an error report must never cause another error or a pop-up). */
+var PERR = { q: [], timer: null, busy: false };
+function reportPageError(msg, where) {
+  if (PREVIEW) return;
+  msg = String(msg || 'unknown error').replace(/\s+/g, ' ').slice(0, 200); where = String(where || '').replace(/^https?:\/\/[^\/]+\//, '').slice(0, 80);
+  var tab = (typeof STATE !== 'undefined' && STATE && STATE.tab) || '';
+  var hit = PERR.q.filter(function (e) { return e.msg === msg && e.where === where; })[0];
+  if (hit) hit.n++; else if (PERR.q.length < 30) PERR.q.push({ at: Date.now(), msg: msg, where: where, tab: tab, n: 1 });
+  if (!PERR.timer) PERR.timer = setTimeout(flushPageErrors, 5 * 60000);
+}
+function flushPageErrors() {
+  PERR.timer = null;
+  if (!PERR.q.length || PERR.busy) return;
+  var mine = PERR.q; PERR.q = []; PERR.busy = true;
+  function done(ok) { PERR.busy = false; if (!ok) { PERR.q = mine.concat(PERR.q).slice(-30); } }
+  readData(PROJECT, 'page-errors').then(function (b) {
+    var old = b && b.data && Array.isArray(b.data.errors) ? b.data.errors : [], cut = Date.now() - 7 * 864e5;
+    var all = old.filter(function (e) { return e && e.at > cut; }).concat(mine).slice(-30);
+    return writeData(PROJECT, 'page-errors', { errors: all }, b && b.sha);
+  }, function (e) { if (e && e.status === 404) return writeData(PROJECT, 'page-errors', { errors: mine }, null); throw e; })
+    .then(function () { done(true); }, function () { done(false); });
+}
+window.addEventListener('error', function (e) { reportPageError(e.message, (e.filename || '') + (e.lineno ? ':' + e.lineno : '')); });
+window.addEventListener('unhandledrejection', function (e) { var r = e.reason; reportPageError('Unhandled: ' + (r && r.message || r), r && r.stack ? String(r.stack).split('\n')[1].trim() : ''); });
 function noAccess(e) {
   if (e && (e.code === 'NO_ACCESS' || e.status === 403) && RS()) RS().signIn({ reason: 'no-access', toolName: TOOL, gated: true });
 }
@@ -2323,7 +2350,7 @@ function pageIssue(key, state, msg) {
   PAGE_ISSUE[key] = { key: key, state: state, label: P_LABEL[key], msg: msg, since: was ? was.since : Date.now(), at: Date.now() };
 }
 function isJonna() { return !PREVIEW && avKey(me().email) === 'jcritchley'; }
-var H_LABEL = { emailLoop: 'Email In and Out', availability: 'Outlook Availability', sending: 'Sending Emails', invites: 'Calendar Invitations', claude: 'Reading Emails (Claude)', storage: 'Data Storage', runs: 'Robot Runs Today' };
+var H_LABEL = { emailLoop: 'Email In and Out', availability: 'Outlook Availability', sending: 'Sending Emails', invites: 'Calendar Invitations', claude: 'Reading Emails (Claude)', storage: 'Data Storage', runs: 'Robot Runs Today', pageErrors: 'Page Errors' };
 /* the robot can't say it has stopped, so the page works it out: on working days it runs at least every two hours */
 function robotCheck(h, now) {
   var p = parts(now, ET), wd = !isWeekend(p.iso), last = h && h.lastRunAt;
@@ -2361,6 +2388,7 @@ var H_FIX = {
   invites: ['Open the request and send the invitation from there.', null, ''],
   claude: ['Usually clears on its own on the next email. If it lasts a day, the Claude key (ANTHROPIC_API_KEY) may need renewing.', null, ''],
   storage: ['Finished requests move to the archive a month after their meeting. If this stays high, check that the robot’s timed runs are happening.', null, ''],
+  pageErrors: ['Someone’s screen hit an error. Open the Scheduler on the tab named in the line, repeat what they were doing, and fix the file and line named. It clears itself a day after the last error.', 'https://github.com/GitMISMO/scheduler-data/blob/main/data/page-errors.json', 'The error list'],
   runs: ['Usually a Scheduler tab left open that keeps saving. Closing it stops it.', null, ''],
   limit: ['Nothing to do: it clears by itself. If it happens every day, look at which MISMO app is reading GitHub most often.', null, ''],
   links: ['Check that the save relay’s scheduler /poll/ready and /poll/answer routes are deployed. Reloading the page checks again.', null, ''],
@@ -3112,7 +3140,6 @@ function RED() { try { return window.matchMedia('(prefers-reduced-motion: reduce
 function countUp(n, v) { if (RED() || !v) { n.textContent = String(v); return; } var t0 = null; function f(t) { if (!t0) t0 = t; var k = Math.min(1, (t - t0) / 600); n.textContent = String(Math.round(v * (1 - Math.pow(1 - k, 3)))); if (k < 1) requestAnimationFrame(f); } requestAnimationFrame(f); }
 function ktile(o) {
   var b = el('button', 'ktile'); b.type = 'button'; b.style.setProperty('--k', o.k);
-  b.setAttribute('aria-label', o.lab + ': ' + o.v + ', ' + o.sub);
   b.innerHTML = '<span class="kt"><i><svg viewBox="0 0 24 24" aria-hidden="true">' + o.ic + '</svg></i>' + esc(o.lab) + '<span class="go">→</span></span><b class="kn">0</b><span class="sub" title="' + esc(o.sub) + '">' + esc(o.sub) + '</span><div class="mini"></div>';
   b.onclick = o.go; countUp($('.kn', b), o.v);
   var m = $('.mini', b); m.appendChild(el('div', 'mcap', esc(o.cap || '')));
@@ -3121,7 +3148,7 @@ function ktile(o) {
   return b;
 }
 function dashRow(o) {
-  var r = el('div', 'row' + (o.cls ? ' ' + o.cls : '')); r.tabIndex = 0; r.setAttribute('role', 'button');
+  var r = el('div', 'row' + (o.cls ? ' ' + o.cls : '')); r.tabIndex = 0; r.setAttribute('role', o.acts ? 'group' : 'button'); /* a button can't hold other buttons (accessibility scan) */
   r.style.setProperty('--k', o.k || 'var(--sky)');
   r.innerHTML = '<span class="dot"></span><span class="nm">' + esc(o.nm) + (o.small ? '<small>' + esc(o.small) + '</small>' : '') + '</span>' +
     (o.wh != null ? '<span class="wh">' + esc(o.wh) + '</span>' : '') + (o.age ? '<span class="age ' + (o.ageCls || '') + '">' + esc(o.age) + '</span>' : '<span></span>');
@@ -3323,7 +3350,7 @@ function viewDash(app) {
   np.p.id = 'dash-notplan'; np.p.style.scrollMarginTop = 'calc(var(--hq-h) + 16px)';
   npAll.slice(0, 7).forEach(function (x) {
     var r = x.r, O = r.outcome || {}, K = OUT_KIND[x.k];
-    var row = el('div', 'nprow'); row.tabIndex = 0; row.setAttribute('role', 'button'); row.style.setProperty('--k', K.k);
+    var row = el('div', 'nprow'); row.tabIndex = 0; row.setAttribute('role', !O.why && canEdit() ? 'group' : 'button'); row.style.setProperty('--k', K.k);
     row.innerHTML = '<div class="np-top"><span class="np-kind">' + esc(K.n) + '</span><span class="np-when">' + esc(shortAgo(x.t || now)) + '</span></div><b>' + esc(r.title || 'Meeting request') + '</b>' +
       (O.why ? '<p>“' + esc(O.why) + '”</p><span class="np-cause">' + esc(CAUSE[O.cause || 'unknown']) + (O.lesson ? ' · ' + esc(O.lesson) : '') + '</span>' : '<p class="np-none">No reason yet. Adding one helps the Scheduler learn.</p>');
     if (!O.why && canEdit()) { var aw = btn('Add Why', 'sm', function (e) { e.stopPropagation(); closeDialog(r, null, true); }, 'pen'); aw.classList.add('np-add'); row.appendChild(aw); }
@@ -3449,7 +3476,7 @@ var HELP = [
     '<tr><td>No time in the next three weeks when everyone from MISMO is free</td><td>Free up a calendar or offer times by hand.</td></tr>' +
     '<tr><td>Outlook information missing for a working day</td><td>Tell Jonna: the Team Availability flow in Power Automate may have stopped.</td></tr>' +
     '<tr><td>An email failed five times</td><td>Tell Jonna: the Send Emails flow in Power Automate may need attention.</td></tr></tbody></table>'; } },
-  { id: 'health', k: '#0f7b5c', t: 'Health Check', h: function () { return '<h2>Health Check</h2><p class="lead">The <b>System Health</b> tab in the left menu says whether every part of the Scheduler is working, with what to do for anything that isn’t and a square for each of the last 30 days. Jonna sees a dot beside it in the menu that turns amber or red when something needs a look (green means it’s working); nobody else gets a badge or a pop-up about background problems. Besides the robot’s checks, it lists what this page notices itself: GitHub’s hourly limit, the guest-link routes, Team HQ’s staff list and reminders, and a requests file too full to save. If something stops, Vanessa gets an email once when it happens, once a day while it lasts, and once when it’s working again. Each check also goes to the Failure Watcher (in the Connections hub), which fixes what is routine and emails Jonna only when she needs to approve or do something.</p>' +
+  { id: 'health', k: '#0f7b5c', t: 'Health Check', h: function () { return '<h2>Health Check</h2><p class="lead">The <b>System Health</b> tab in the left menu says whether every part of the Scheduler is working, with what to do for anything that isn’t and a square for each of the last 30 days. Jonna sees a dot beside it in the menu that turns amber or red when something needs a look (green means it’s working); nobody else gets a badge or a pop-up about background problems. Besides the robot’s checks, it lists what this page notices itself: GitHub’s hourly limit, the guest-link routes, Team HQ’s staff list and reminders, and a requests file too full to save. It also lists errors that happened on people’s screens (Page Errors, with no names or request details), which the page reports itself. If something stops, Vanessa gets an email once when it happens, once a day while it lasts, and once when it’s working again. Each check also goes to the Failure Watcher (in the Connections hub), which fixes what is routine and emails Jonna only when she needs to approve or do something.</p>' +
     '<table><thead><tr><th>Check</th><th>How it knows</th><th>If it’s red</th></tr></thead><tbody>' +
     '<tr><td><b>Scheduler Robot</b></td><td>The robot runs on every email and save, and every hour on working days (the Scheduler - Hourly Check flow, with GitHub’s own timer as a backup). The page notices when it hasn’t run for 2½ hours in working hours.</td><td>Open GitHub, scheduler-data, Actions. Check the workflow isn’t turned off and that billing isn’t blocking it, and that the Hourly Check flow is on in Power Automate.</td></tr>' +
     '<tr><td><b>Email In and Out</b></td><td>At 8 AM Eastern each working day the robot sends a short test email to scheduling@mismo.org. It goes out through the Send Emails flow and comes back through the Email Watcher flow, so one test proves both. It should be back within two hours.</td><td>In Power Automate, check the run history of Scheduler - Send Emails and Scheduler - Email Watcher. A flow that was turned off or lost its sign-in shows there.</td></tr>' +
@@ -3514,7 +3541,7 @@ function avg(a) { return a.length ? a.reduce(function (x, y) { return x + y; }, 
 function pctOf(n, d) { return d ? Math.round(100 * n / d) + '%' : '—'; }
 var STTIP = null;
 function stTip(node, text) {
-  node.setAttribute('aria-label', text); node.tabIndex = 0;
+  node.setAttribute('role', 'img'); node.setAttribute('aria-label', text); node.tabIndex = 0;
   var show = function (x, y) { if (!STTIP) { STTIP = el('div', 'sttip'); document.body.appendChild(STTIP); } STTIP.textContent = text; STTIP.hidden = false; var w = STTIP.offsetWidth; STTIP.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, x + 12)) + 'px'; STTIP.style.top = (y + 16) + 'px'; };
   var hide = function () { if (STTIP) STTIP.hidden = true; };
   node.addEventListener('mousemove', function (e) { show(e.clientX, e.clientY); });

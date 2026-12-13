@@ -231,6 +231,52 @@ const noErrors = errs => expect(!errs.length, 'Page errors:\n' + errs.join('\n')
     }
   });
 
+  /* sched-errs: an error on a person's screen is written to data/page-errors.json (the robot turns it into the
+     "Page Errors" line of the health report), once per 5 minutes, with no names or request text */
+  await check('A page error is sent to the health report file, batched, with no personal details', async () => {
+    const files = {}, puts = []; let sha = 1;
+    const relay = async (method, p, body) => {
+      const m = /^\/scheduler\/data\/([^/]+)$/.exec(p);
+      if (!m) return { status: 404, body: { error: 'NOT_FOUND' } };
+      const name = decodeURIComponent(m[1]);
+      if (method === 'GET') return files[name] ? { body: { data: files[name], sha: 's' + sha } } : { status: 404, body: { error: 'NOT_FOUND' } };
+      if (method === 'PUT') { if (name === 'page-errors') puts.push(body.content); files[name] = body.content; sha++; return { body: { sha: 's' + sha } }; }
+      return { status: 405 };
+    };
+    const s = await open(opts({ live: true, relay, clock: '2026-11-10T15:00:00Z', settle: 100 }));
+    await s.page.evaluate(() => { for (let i = 0; i < 2; i++) window.dispatchEvent(new ErrorEvent('error', { message: 'Uncaught Error: boom one', filename: 'https://resources.mismo.org/scheduler/scheduler.js', lineno: 12 })); window.dispatchEvent(new PromiseRejectionEvent('unhandledrejection', { promise: Promise.resolve(), reason: new Error('boom two') })); });
+    await s.page.waitForTimeout(300);
+    expect(!puts.length, 'the error was sent at once instead of waiting for the 5-minute batch');
+    for (let t = 0; t < 330000; t += 15000) { await s.page.clock.runFor(15000); await s.page.waitForTimeout(20); }
+    await s.page.waitForTimeout(300);
+    expect(puts.length === 1, 'expected one page-errors save, got ' + puts.length);
+    const list = puts[0].errors, one = list.find(e => /boom one/.test(e.msg));
+    expect(list.length === 2 && one && one.n === 2 && list.some(e => /boom two/.test(e.msg)), 'errors should be merged by text: ' + JSON.stringify(list));
+    expect(!/vrios|Vanessa/i.test(JSON.stringify(list)), 'the report must hold no names or emails');
+    await s.close();
+  });
+
+  /* sched-a11y: every page is scanned for accessibility problems (labels, contrast, keyboard use) with axe,
+     and any problem fails the checks. A problem that can't be fixed yet is listed in A11Y_ACCEPTED with the reason. */
+  await check('Accessibility scan: no problems on any page', async () => {
+    const AxeBuilder = require('@axe-core/playwright').default;
+    const A11Y_ACCEPTED = {};
+    const bad = [];
+    const scan = async (label, page) => {
+      const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+      for (const v of r.violations) if (!A11Y_ACCEPTED[v.id]) bad.push(label + ': ' + v.id + ' (' + v.impact + ') ' + v.help + ' — ' + v.nodes.length + ' place(s), e.g. ' + v.nodes[0].target.join(' '));
+    };
+    for (const mode of ['light', 'dark']) {
+      const s = await open(opts({ context: true }));
+      await s.page.emulateMedia({ colorScheme: mode });
+      if (mode === 'dark') await s.page.evaluate(() => { try { document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {} });
+      for (const tab of ['dash', 'stats', 'health', 'help']) { await s.page.click('[data-hq="' + tab + '"]'); await s.page.waitForTimeout(500); await scan(mode + ' ' + tab, s.page); }
+      await s.close();
+    }
+    const g = await open(opts({ path: 'respond.html', context: true })); await scan('respond.html', g.page); await g.close();
+    expect(!bad.length, 'Accessibility problems:\n' + bad.join('\n'));
+  });
+
   await browser.close();
   const failed = results.filter(r => !r.ok);
   console.log('\n' + (results.length - failed.length) + ' of ' + results.length + ' checks passed.');
